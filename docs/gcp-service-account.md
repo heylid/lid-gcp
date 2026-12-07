@@ -17,7 +17,7 @@ The host checks the field's length before the type runs; the type checks everyth
 before it signs anything (`key.rs`). A key is refused, with a fixed message that names the rule
 and never quotes the input, unless:
 
-- it is at most 8192 bytes, a JSON object (not an array or a scalar), with no repeated key;
+- it is at most 8192 bytes, a JSON object (not an array or a scalar) nested at most 8 deep, with no repeated key (a key name written with a `\u` escape counts as the same key);
 - `type` is exactly `service_account`;
 - `client_email` matches `^[a-z0-9-]{1,63}@[a-z0-9-]{1,63}\.iam\.gserviceaccount\.com$`;
 - `private_key_id` is 40 hexadecimal characters;
@@ -31,7 +31,10 @@ shown as a hint if it looks like a project id.
 ## Commands
 
 `connect` (new credential): with no values, the form; with `key_json`, the checks above, then
-one token exchange (so a wrong key fails here), then the credential is stored with the token.
+one token exchange (so a wrong key fails here, with a plain message: "Google rejected this key
+(invalid_grant). If the key was created in the last minute, wait and try again; otherwise check
+it hasn't been deleted or disabled." The host reports a step's error as text, so there is no
+machine code), then the credential is stored with the token.
 The credential shows `client_email` (the account) and `project_id` (a hint). `sign_in_again` does
 not exist: a key Google refuses needs a new key (connect a new credential).
 
@@ -48,8 +51,9 @@ expiry are the credential's `state` (`{"v":1,"access_token":...,"expires_at":...
 `expires_at`.
 
 `refresh` leaves a token with more than 10 minutes left alone (the host asks 5 minutes before
-expiry). `invalid_grant` and `invalid_client` from the endpoint are `key_rejected` (the credential
-needs a new key); a clock complaint, throttling, a 5xx, a network error or an unreadable answer
+expiry). `invalid_grant` and `invalid_client` from the endpoint mean Google rejected the key (the
+credential needs a new key: `needs-reauth` on refresh; a key created seconds ago can be refused
+until Google knows it); a clock complaint, throttling, a 5xx, a network error or an unreadable answer
 are a transient failure that the host retries.
 
 `apply` sets `authorization: Bearer <token>` for an https request to Vertex AI's hosts (no user
@@ -71,3 +75,18 @@ a short snake_case error code and at most 200 characters of the endpoint's `erro
 with every secret (the key text, its PEM and base64, the key id, the assertion and its
 signature, in their base64 and URL-encoded forms) replaced by `[redacted]`. The host redacts
 again.
+
+## Not supported
+
+- **Multi-region endpoints** (`us` and `eu`, at `aiplatform.us.rep.googleapis.com` and
+  `aiplatform.eu.rep.googleapis.com`) are a non-goal: the host list is the regional locations and
+  `global` only, and lid-profiles' location pattern does not accept `us` or `eu`. Use a regional
+  location of the continent you need.
+
+## Known advisory: RUSTSEC-2023-0071 (Marvin, `rsa` 0.9)
+
+`cargo audit` reports a timing side channel in `rsa` 0.9 for private-key operations, with no
+patched 0.9 release (the fix is in 0.10, still a pre-release). It does not apply here: the only
+key operated on is the caller's own, in a fresh wasm instance per call behind the host, where
+nobody can time the signing, and `apply` never touches the key. `rsa` moves to 0.10 when it is
+stable.

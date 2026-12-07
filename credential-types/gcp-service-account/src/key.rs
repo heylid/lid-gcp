@@ -98,6 +98,37 @@ fn pem_body(pem: &str) -> String {
         .collect()
 }
 
+/// The deepest `[`/`{` nesting a key file may have (a real one has 1). Counted over the text, outside
+/// strings, so what the parser skips in an ignored field is bounded too.
+const MAX_DEPTH: usize = 8;
+
+fn too_deep(text: &str) -> bool {
+    let (mut depth, mut in_str, mut esc) = (0usize, false, false);
+    for b in text.bytes() {
+        if in_str {
+            match (esc, b) {
+                (true, _) => esc = false,
+                (false, b'\\') => esc = true,
+                (false, b'"') => in_str = false,
+                _ => {}
+            }
+        } else {
+            match b {
+                b'"' => in_str = true,
+                b'[' | b'{' => {
+                    depth += 1;
+                    if depth > MAX_DEPTH {
+                        return true;
+                    }
+                }
+                b']' | b'}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 /// Checks the key file and returns the account, or a fixed reason (amendment 4.3): a JSON object
 /// of at most 8192 bytes with `type` `service_account`; `client_email` of a service account;
 /// `private_key_id` 40 hex characters; `private_key` a PEM PKCS#8 RSA key of 2048 to 4096 bits
@@ -110,6 +141,9 @@ pub fn parse(key_json: &str) -> Result<ServiceAccount, KeyError> {
     // serde would also read a JSON array as a struct: only an object is a key file.
     if !key_json.trim_start().starts_with('{') {
         return Err("the service account key is not a JSON object");
+    }
+    if too_deep(key_json) {
+        return Err("the service account key is nested too deeply");
     }
     let f: KeyFile = serde_json::from_str(key_json)
         .map_err(|_| "the service account key is not the JSON of a service account key")?;

@@ -499,6 +499,27 @@ fn a_token_uri_elsewhere_is_refused_and_nothing_is_sent() {
         refused(uri, &with(|j| j["token_uri"] = json!(uri)));
     }
     refused("null", &with(|j| j["token_uri"] = Value::Null));
+    // Repeated, even when the first is right and when one is written with a \u escape: the key
+    // names are decoded before they are compared, and which one counts would be a guess.
+    let good = key_json(2048);
+    let dup = good.replacen(
+        "\"token_uri\"",
+        "\"token_uri\":\"https://evil.example/t\",\"token_uri\"",
+        1,
+    );
+    assert_ne!(dup, good);
+    refused("duplicate token_uri", &dup);
+    let escaped = good
+        .replacen("\"token_uri\"", "\"\\u0074oken_uri\"", 1)
+        .replace(TOKEN_URL, "https://evil.example/t");
+    assert!(escaped.contains("\\u0074oken_uri") && escaped.contains("evil.example"));
+    refused("escaped token_uri", &escaped);
+    let both = good.replacen(
+        "\"token_uri\"",
+        "\"\\u0074oken_uri\":\"https://evil.example/t\",\"token_uri\"",
+        1,
+    );
+    refused("escaped and plain token_uri", &both);
     refused("number", &with(|j| j["token_uri"] = json!(5)));
 }
 
@@ -579,6 +600,15 @@ fn a_key_that_is_not_a_key_file_is_refused() {
         "tuple",
         &json!(["service_account", EMAIL, pem(2048), KEY_ID, TOKEN_URL, PROJECT]).to_string(),
     );
+}
+
+#[test]
+fn deep_nesting_in_an_ignored_field_is_refused() {
+    // Inside the 8192 bytes, but far past serde_json's recursion limit.
+    let deep = format!("{}{}", "[".repeat(1500), "]".repeat(1500));
+    let key = with(|j| j["note"] = Value::Null).replace("\"note\":null", &format!("\"note\":{deep}"));
+    assert!(key.len() < 8192 && key.contains("[[[[[["));
+    refused("deep nesting", &key);
 }
 
 #[test]
@@ -671,7 +701,7 @@ fn exchange_error(
 }
 
 #[test]
-fn invalid_grant_and_invalid_client_are_key_rejected() {
+fn invalid_grant_and_invalid_client_are_rejected_keys() {
     for code in ["invalid_grant", "invalid_client"] {
         let (msg, trace, seen) = exchange_error(move |_| {
             status(
@@ -679,7 +709,7 @@ fn invalid_grant_and_invalid_client_are_key_rejected() {
                 &json!({"error": code, "error_description": "Invalid JWT Signature."}).to_string(),
             )
         });
-        assert!(msg.starts_with("key_rejected"), "{msg}");
+        assert!(msg.starts_with("Google rejected this key"), "{msg}");
         assert!(msg.contains(code) && msg.contains("Invalid JWT Signature."), "{msg}");
         let s = Secrets::of(2048, &seen);
         s.assert_clean(&msg);
@@ -688,7 +718,7 @@ fn invalid_grant_and_invalid_client_are_key_rejected() {
 }
 
 #[test]
-fn other_failures_are_not_key_rejected() {
+fn other_failures_are_not_rejected_keys() {
     for (label, resp) in [
         ("500", status(500, "boom")),
         ("503 json", status(503, &json!({"error": "backend_error"}).to_string())),
@@ -707,7 +737,7 @@ fn other_failures_are_not_key_rejected() {
     ] {
         let resp = Mutex::new(Some(resp));
         let (msg, _, _) = exchange_error(move |_| resp.lock().unwrap().take().unwrap());
-        assert!(!msg.starts_with("key_rejected"), "{label}: {msg}");
+        assert!(!msg.starts_with("Google rejected this key"), "{label}: {msg}");
         assert!(msg.chars().count() <= 500, "{label}");
     }
 }
@@ -808,7 +838,7 @@ fn an_error_that_echoes_the_key_or_the_assertion_is_redacted() {
             &json!({"error": "invalid_grant", "error_description": echo}).to_string(),
         )
     });
-    assert!(msg.starts_with("key_rejected"), "{msg}");
+    assert!(msg.starts_with("Google rejected this key"), "{msg}");
     assert!(msg.contains("[redacted]"), "{msg}");
     let s = Secrets::of(2048, &seen);
     s.assert_clean(&msg);
@@ -886,7 +916,7 @@ fn refresh_failures_map_to_needs_reauth_or_failed() {
     });
     let (r, trace) = harness().refresh(net, late, &stored).unwrap();
     let Refreshed::NeedsReauth(m) = r else { panic!("{r:?}") };
-    assert!(m.starts_with("key_rejected"), "{m}");
+    assert!(m.starts_with("Google rejected this key"), "{m}");
     let s = Secrets::of(2048, &seen.lock().unwrap());
     s.assert_clean(&m);
     s.assert_trace_clean(&trace);

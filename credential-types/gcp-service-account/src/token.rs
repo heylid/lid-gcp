@@ -32,9 +32,11 @@ fn error_code(c: &str) -> Option<&str> {
 }
 
 /// A refused exchange. `invalid_grant` and `invalid_client` are Google refusing the key (a
-/// deleted or disabled key or account, a signature that doesn't match): `key_rejected`, and
-/// during `refresh` the credential needs a new key. The one `invalid_grant` that is about the
-/// clock (a time Google finds unreasonable) is not the key's fault and is retried.
+/// deleted or disabled key or account, a signature that doesn't match, or a key so new Google
+/// does not know it yet): a plain message for the user (no machine prefix: the host reports a
+/// step's error as text), and during `refresh` the credential needs a new key. The one
+/// `invalid_grant` that is about the clock (a time Google finds unreasonable) is not the key's
+/// fault and is retried.
 fn refusal(red: &Redactor, status: u16, a: &Answer) -> Fail {
     let code = a.error.as_deref().and_then(error_code).unwrap_or("");
     let desc = a
@@ -45,17 +47,20 @@ fn refusal(red: &Redactor, status: u16, a: &Answer) -> Fail {
     let clock = desc.to_ascii_lowercase().contains("reasonable timeframe");
     let rejected = matches!(code, "invalid_grant" | "invalid_client") && !clock && !transient(status);
     let mut text = if rejected {
-        format!("key_rejected: Google refused the service account key (status {status}")
+        format!(
+            "Google rejected this key ({code}). If the key was created in the last minute, wait and try again; otherwise check it hasn't been deleted or disabled."
+        )
     } else {
-        format!("Google's token endpoint refused the request (status {status}")
+        let mut t = format!("Google's token endpoint refused the request (status {status}");
+        if !code.is_empty() {
+            t.push_str(", ");
+            t.push_str(code);
+        }
+        t.push(')');
+        t
     };
-    if !code.is_empty() {
-        text.push_str(", ");
-        text.push_str(code);
-    }
-    text.push(')');
     if !desc.is_empty() {
-        text.push_str(": ");
+        text.push_str(if rejected { " Google said: " } else { ": " });
         text.push_str(&desc);
     }
     if rejected { Fail::Auth(text) } else { Fail::Other(text) }
