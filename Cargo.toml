@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["credential-types/gcp-service-account", "harness", "tools/componentize"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+publish = false
+
+# The component's build (scripts/build.sh): small, no debug info, no paths, one codegen unit,
+# so two builds give the same bytes. Optimized speed matters more here than in lid-aws: the
+# type signs with RSA inside wasm (opt-level 3 for the bignum code).
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true
+incremental = false
