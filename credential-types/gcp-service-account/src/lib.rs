@@ -20,9 +20,10 @@ pub mod state;
 pub mod token;
 pub mod util;
 
+pub use bindings::lid::credential_type::types::ErrorKind;
 pub use bindings::lid::credential_type::types::{
     AppliesTo, CommandDef, Delivery, Field, FieldKind, OnResponseResult, Refreshed, Request, ResponseMeta, Step,
-    Stored, TypeMetadata,
+    StepError, Stored, TypeMetadata,
 };
 use key::{MAX_KEY_JSON, ServiceAccount};
 use net::{Fail, Host};
@@ -149,6 +150,27 @@ fn stored_from(acct: &ServiceAccount, key_json: &str, state: &State, expires_at:
     })
 }
 
+/// An error step for what the user gave or Google refusing it (`type_error`, 422).
+fn refused(message: impl Into<String>) -> Step {
+    Step::Error(StepError {
+        kind: ErrorKind::Refused,
+        message: message.into(),
+    })
+}
+
+/// A failure as a step (amendment 5.2): `Auth` and `Refused` are the user's to fix; `Other` is the
+/// provider's (unreachable, throttling, failing, an answer the type can't read).
+fn fail_step(f: Fail) -> Step {
+    let kind = match &f {
+        Fail::Auth(_) | Fail::Refused(_) => ErrorKind::Refused,
+        Fail::Other(_) => ErrorKind::Provider,
+    };
+    Step::Error(StepError {
+        kind,
+        message: f.message(),
+    })
+}
+
 /// `connect`: checks the key, exchanges once to prove it works, and stores it with the first
 /// token. The account's email (and the project, as a hint) are shown on the credential.
 pub fn command<H: Host>(
@@ -159,29 +181,29 @@ pub fn command<H: Host>(
     continuation: Option<&[u8]>,
 ) -> Step {
     if name != "connect" {
-        return Step::Error("unknown command".into());
+        return refused("unknown command");
     }
     if existing.is_some() {
-        return Step::Error("connect is for a new credential".into());
+        return refused("connect is for a new credential");
     }
     if continuation.is_some() {
-        return Step::Error("there is nothing to continue".into());
+        return refused("there is nothing to continue");
     }
     if input.is_empty() {
         return Step::Form((metadata_fields(), Vec::new()));
     }
     let key_json = match key_from_values(input) {
         Ok(k) => k,
-        Err(e) => return Step::Error(e),
+        Err(e) => return refused(e),
     };
     let acct = match key::parse(key_json) {
         Ok(a) => a,
-        Err(e) => return Step::Error(e.into()),
+        Err(e) => return refused(e),
     };
     let res = token::exchange(h, &acct, key_json).and_then(|(st, exp)| stored_from(&acct, key_json, &st, exp));
     match res {
         Ok(s) => Step::Store(s),
-        Err(f) => Step::Error(f.message()),
+        Err(f) => fail_step(f),
     }
 }
 
@@ -202,7 +224,7 @@ pub fn refresh<H: Host>(h: &mut H, current: &Stored) -> Refreshed {
     }
     match token::exchange(h, &acct, key_json).and_then(|(st, exp)| stored_from(&acct, key_json, &st, exp)) {
         Ok(s) => Refreshed::New(s),
-        Err(Fail::Auth(m)) => Refreshed::NeedsReauth(m),
+        Err(Fail::Auth(m) | Fail::Refused(m)) => Refreshed::NeedsReauth(m),
         Err(Fail::Other(m)) => {
             // Transient: the host keeps the stored credential and retries with backoff; `apply`
             // refuses once the token expires.

@@ -36,7 +36,8 @@ fn error_code(c: &str) -> Option<&str> {
 /// does not know it yet): a plain message for the user (no machine prefix: the host reports a
 /// step's error as text), and during `refresh` the credential needs a new key. The one
 /// `invalid_grant` that is about the clock (a time Google finds unreasonable) is not the key's
-/// fault and is retried.
+/// fault and is retried. Any other 4xx but 429 is Google refusing the request (`refused`, amendment
+/// 5.2); throttling and 5xx are the provider's.
 fn refusal(red: &Redactor, status: u16, a: &Answer) -> Fail {
     let code = a.error.as_deref().and_then(error_code).unwrap_or("");
     let desc = a
@@ -63,7 +64,13 @@ fn refusal(red: &Redactor, status: u16, a: &Answer) -> Fail {
         text.push_str(if rejected { " Google said: " } else { ": " });
         text.push_str(&desc);
     }
-    if rejected { Fail::Auth(text) } else { Fail::Other(text) }
+    if rejected {
+        Fail::Auth(text)
+    } else if (400..500).contains(&status) && status != 429 && !clock {
+        Fail::Refused(text)
+    } else {
+        Fail::Other(text)
+    }
 }
 
 /// The redactor for a service account's secrets: the key, its PEM, its id and the assertion.

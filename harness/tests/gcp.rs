@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use gcp_service_account::util::{base64, base64url};
 use lid_gcp_harness::{
-    Harness, HttpReq, HttpResp, Net, OnResponseResult, Refreshed, Request, ResponseMeta, Step, Stored, Trace,
-    gcp_component, user_message,
+    ErrorKind, Harness, HttpReq, HttpResp, Net, OnResponseResult, Refreshed, Request, ResponseMeta, Step, Stored,
+    Trace, gcp_component, user_message,
 };
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use serde_json::{Value, json};
@@ -248,11 +248,8 @@ fn connected() -> Stored {
     stored_of(connect(2048, &key_json(2048), net).0)
 }
 
-fn error_of(step: Step) -> String {
-    match step {
-        Step::Error(m) => m,
-        other => panic!("not an error: {other:?}"),
-    }
+fn is_refused(step: &Step) -> bool {
+    matches!(step, Step::Error(e) if e.kind == ErrorKind::Refused)
 }
 
 // ---- metadata ----
@@ -395,7 +392,10 @@ fn refused(label: &str, key: &str) {
         .command(no_net(), NOW, "connect", &input(key), None, None)
         .unwrap();
     let msg = match step {
-        Step::Error(m) => m,
+        Step::Error(e) => {
+            assert_eq!(e.kind, ErrorKind::Refused, "{label}: a key file's fault is `refused`");
+            e.message
+        }
         other => panic!("{label}: not refused: {other:?}"),
     };
     assert!(!msg.is_empty(), "{label}");
@@ -665,22 +665,22 @@ fn connect_refuses_other_values_and_commands() {
     let key = key_json(2048);
     let two = vec![("key_json".into(), key.clone()), ("other".into(), "x".into())];
     let (s, t) = harness().command(no_net(), NOW, "connect", &two, None, None).unwrap();
-    assert!(matches!(s, Step::Error(_)) && t.requests.is_empty());
+    assert!(is_refused(&s) && t.requests.is_empty());
     let twice = vec![("key_json".into(), key.clone()), ("key_json".into(), key.clone())];
     let (s, _) = harness().command(no_net(), NOW, "connect", &twice, None, None).unwrap();
-    assert!(matches!(s, Step::Error(_)));
+    assert!(is_refused(&s));
     let (s, _) = harness()
         .command(no_net(), NOW, "sign_in_again", &input(&key), None, None)
         .unwrap();
-    assert!(matches!(s, Step::Error(_)));
+    assert!(is_refused(&s));
     let (s, _) = harness()
         .command(no_net(), NOW, "connect", &input(&key), Some(&connected()), None)
         .unwrap();
-    assert!(matches!(s, Step::Error(_)));
+    assert!(is_refused(&s));
     let (s, _) = harness()
         .command(no_net(), NOW, "connect", &input(&key), None, Some(b"x"))
         .unwrap();
-    assert!(matches!(s, Step::Error(_)));
+    assert!(is_refused(&s));
 }
 
 // ---- the token endpoint: errors, hostile answers, redaction ----
@@ -688,6 +688,13 @@ fn connect_refuses_other_values_and_commands() {
 fn exchange_error(
     answer: impl Fn(&HttpReq) -> Result<HttpResp, String> + Send + 'static,
 ) -> (String, Trace, Vec<String>) {
+    let (_, msg, trace, seen) = exchange_error_kind(answer);
+    (msg, trace, seen)
+}
+
+fn exchange_error_kind(
+    answer: impl Fn(&HttpReq) -> Result<HttpResp, String> + Send + 'static,
+) -> (ErrorKind, String, Trace, Vec<String>) {
     let seen: Seen = Arc::default();
     let s = seen.clone();
     let net = Net::new(move |req| {
@@ -695,9 +702,11 @@ fn exchange_error(
         answer(req)
     });
     let (step, trace) = connect(2048, &key_json(2048), net);
-    let msg = error_of(step);
+    let Step::Error(e) = step else {
+        panic!("not an error: {step:?}")
+    };
     let seen = seen.lock().unwrap().clone();
-    (msg, trace, seen)
+    (e.kind, e.message, trace, seen)
 }
 
 #[test]
@@ -739,6 +748,71 @@ fn other_failures_are_not_rejected_keys() {
         let (msg, _, _) = exchange_error(move |_| resp.lock().unwrap().take().unwrap());
         assert!(!msg.starts_with("Google rejected this key"), "{label}: {msg}");
         assert!(msg.chars().count() <= 500, "{label}");
+    }
+}
+
+/// Amendment 5.2: every error the type returns says whose fault it is.
+#[test]
+fn error_kinds_follow_whose_fault_it_is() {
+    let clock = json!({"error": "invalid_grant", "error_description": "Invalid JWT: Token must be a short-lived token (60 minutes) and in a reasonable timeframe."}).to_string();
+    let cases: Vec<(&str, Result<HttpResp, String>, ErrorKind)> = vec![
+        // Google refusing the key or the request: the user's.
+        (
+            "invalid_grant",
+            status(400, &json!({"error": "invalid_grant"}).to_string()),
+            ErrorKind::Refused,
+        ),
+        (
+            "invalid_client",
+            status(401, &json!({"error": "invalid_client"}).to_string()),
+            ErrorKind::Refused,
+        ),
+        (
+            "invalid_request",
+            status(400, &json!({"error": "invalid_request"}).to_string()),
+            ErrorKind::Refused,
+        ),
+        // Google unreachable, throttling, failing, or unreadable: the provider's.
+        ("host error", Err("timeout".to_string()), ErrorKind::Provider),
+        ("500", status(500, "boom"), ErrorKind::Provider),
+        (
+            "503 json",
+            status(503, &json!({"error": "backend_error"}).to_string()),
+            ErrorKind::Provider,
+        ),
+        (
+            "429",
+            status(429, &json!({"error": "rate_limit_exceeded"}).to_string()),
+            ErrorKind::Provider,
+        ),
+        (
+            "invalid_grant 500",
+            status(500, &json!({"error": "invalid_grant"}).to_string()),
+            ErrorKind::Provider,
+        ),
+        ("clock", status(400, &clock), ErrorKind::Provider),
+        ("redirect", status(302, ""), ErrorKind::Provider),
+        ("not json", ok("<html>nope</html>"), ErrorKind::Provider),
+        ("4xx not json", status(403, "<html>no</html>"), ErrorKind::Provider),
+        (
+            "no token",
+            ok(&json!({"expires_in": 3599, "token_type": "Bearer"}).to_string()),
+            ErrorKind::Provider,
+        ),
+        (
+            "too large",
+            Ok(HttpResp {
+                status: 200,
+                headers: vec![],
+                body: vec![b'y'; 70_000],
+            }),
+            ErrorKind::Provider,
+        ),
+    ];
+    for (label, resp, want) in cases {
+        let resp = Mutex::new(Some(resp));
+        let (kind, msg, _, _) = exchange_error_kind(move |_| resp.lock().unwrap().take().unwrap());
+        assert_eq!(kind, want, "{label}: {msg}");
     }
 }
 

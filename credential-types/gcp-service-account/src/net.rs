@@ -28,6 +28,9 @@ pub enum Fail {
     /// Google refused the key (`invalid_grant`, `invalid_client`): during `refresh`, the credential
     /// needs a new key.
     Auth(String),
+    /// Google refused the request itself (a 4xx that is not throttling and not about the clock):
+    /// what the user gave, as far as the type can tell. Like `Auth` it is the user's to fix.
+    Refused(String),
     /// Anything else: the network, throttling, Google's errors, an answer the type can't read.
     Other(String),
 }
@@ -35,7 +38,7 @@ pub enum Fail {
 impl Fail {
     pub fn message(self) -> String {
         match self {
-            Fail::Auth(m) | Fail::Other(m) => m,
+            Fail::Auth(m) | Fail::Refused(m) | Fail::Other(m) => m,
         }
     }
 }
