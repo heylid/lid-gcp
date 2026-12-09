@@ -1,1 +1,102 @@
 # lid-gcp
+
+The Google Cloud extension for [Lid](https://heylid.com). It is built into Lid, like
+[`lid-github`](https://github.com/heylid/lid-github) and
+[`lid-aws`](https://github.com/heylid/lid-aws): Lid pins a commit of this repository for the
+manifest, and a release of it for the compiled credential type.
+
+## What it does
+
+It holds the **`gcp-service-account` credential type**: a WebAssembly component that
+authenticates requests to **Google Vertex AI** with a service account's access token. Lid runs it
+inside its credential service, in a sandboxed wasm runtime with no access to anything but the one
+credential it is applying; the key never enters a sandbox.
+
+You give it a service account's **JSON key file**. Lid checks it, signs a short-lived RS256
+assertion with the key, exchanges it at `https://oauth2.googleapis.com/token` for an access token,
+keeps the token (an hour; renewed before it expires) and sets `Authorization: Bearer <token>` on
+requests to Vertex AI. Connecting does the first exchange, so a wrong or disabled key is refused
+at once, and shows the account's email and the key's project. The details (what is checked, the
+hosts, errors, limits) are in [`docs/gcp-service-account.md`](docs/gcp-service-account.md).
+
+What the service account needs: the `Vertex AI User` role (`roles/aiplatform.user`) on the
+project, and the models enabled (Claude models on Vertex need enabling in Model Garden).
+
+## How it is laid out
+
+```
+lid-extension.yaml                     the extension: name, title, its credential types
+credential-types/gcp-service-account/  the type: a Rust crate compiled to a component
+wit/                                   lid:credential-type@0.1.0, vendored from lid-credentials (see wit/README.md)
+harness/                               tests only: runs a component the way Lid's typehost does
+tools/componentize/                    wraps the compiled module into a component (no WASI)
+scripts/                               build.sh, repro.sh, test.sh, check-wit.sh
+```
+
+## Development
+
+Rust is pinned by `rust-toolchain.toml` (with the `wasm32-unknown-unknown` target).
+
+```sh
+scripts/build.sh              # dist/gcp-service-account.wasm and dist/SHA256SUMS
+scripts/test.sh               # build, then every test (the harness runs the component)
+scripts/repro.sh              # two builds from scratch at different paths; fails if they differ
+scripts/check-wit.sh [branch] # wit/ against lid-credentials' (needs gh with access to it)
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --target wasm32-unknown-unknown -p lid-gcp-type --locked -- -D warnings
+```
+
+`CARGO_CMD` makes the scripts run another cargo (e.g. a wrapper that limits jobs).
+
+**Why not `wasm32-wasip2`.** Rust's standard library for `wasm32-wasip2` makes the component
+import `wasi:cli`, `wasi:io` and `wasi:clocks`, and Lid's host links nothing but its own `host`
+interface, so it would refuse the component. The type is built for `wasm32-unknown-unknown` and
+wrapped into a component by `tools/componentize` (`wit-component`, no WASI adapter); its only
+imports are `lid:credential-type/host` and `/types`.
+
+**RSA in wasm.** The signature is RS256 (PKCS#1 v1.5 with SHA-256), done in pure Rust with the
+`rsa` and `sha2` crates: it is deterministic and needs no randomness, which the host does not
+offer. The time comes from the host's `now()`.
+
+**Tests.** Unit tests (`cargo test -p lid-gcp-type`) cover the small checks. The harness tests
+(`harness/tests/`) run the built component in wasmtime with typehost's linker and limits against
+a fake token endpoint: every JWT the component signs is verified with `ring` (independent of the
+`rsa` crate), every refusal of a key file is covered (type, email, key id, `token_uri`, key kind
+and size, oversized input), and hostile answers (huge, malformed, redirects, errors echoing the
+key or the assertion) must give errors that carry none of them.
+
+**CI** (`.github/workflows/ci.yml`, GitHub-hosted runners: this repository is public): fmt,
+clippy, the build, the tests and the reproducibility check. `wit/` is compared with
+lid-credentials' from lid-credentials' CI, which can read this public repository;
+`scripts/check-wit.sh` is the same check, run by hand.
+
+## Releases
+
+Two kinds of tag, both matching the version `X.Y.Z` in `credential-types/*/Cargo.toml`:
+
+| Tag | Tagged commit | Published as | Pinned by |
+|---|---|---|---|
+| `vX.Y.Z` | on `main` | a release | lid-credentials' `main` (only final releases) |
+| `vX.Y.Z-rc.N` | on an `epic-*` branch | a pre-release | an epic's preview, before the epic merges |
+
+`.github/workflows/release.yml` checks the tag against its branch and the version, builds twice
+from scratch and compares, and runs the tests on the result, in a read-only job (no token on
+disk); a second job, which runs no build, checks `SHA256SUMS` and publishes
+`gcp-service-account-<version>.wasm` and `SHA256SUMS` (`<version>` is the tag without the `v`,
+`-rc.N` included).
+
+Lid's credential service pins a release's URL and sha256 (`credential-types.toml` in
+lid-credentials); a new release reaches Lid only through a reviewed bump there. **Take the
+sha256 for a pin from a local `scripts/repro.sh <version>` run on the tagged commit**, not from
+the release notes or the release's `SHA256SUMS`: the build is reproducible, so a local build is
+the independent check that the published file is what the source builds.
+
+A new Vertex location (Google adds them) is a new release of the type: its host is listed in
+the crate. A change to a field's name or what is stored is a change to every stored credential in
+Lid: it must read what earlier versions stored.
+
+## License
+
+MIT, see [`LICENSE`](LICENSE). The test keys in `harness/tests/keys/` are throwaway keys made for
+the tests.

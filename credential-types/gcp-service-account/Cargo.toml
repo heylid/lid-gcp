@@ -1,0 +1,26 @@
+[package]
+name = "lid-gcp-type"
+version = "0.1.0"
+description = "The `gcp-service-account` credential type: a wasm component for Lid (lid:credential-type@0.1.0)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "gcp_service_account"
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+rsa = { version = "0.9.8", default-features = false, features = ["std", "pem", "sha2"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+sha2 = { version = "0.10.9", default-features = false }
+wit-bindgen = { version = "0.64.0", default-features = false, features = ["macros", "realloc"] }
+
+# `rsa` pulls in `rand`, whose `getrandom` has no source on wasm32-unknown-unknown. The host
+# offers no randomness (contract §2), and signing with PKCS#1 v1.5 needs none, so the source is a
+# custom one that always fails (src/lib.rs): nothing can read randomness by accident.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2.17", default-features = false, features = ["custom"] }

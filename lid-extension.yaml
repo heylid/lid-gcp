@@ -1,0 +1,9 @@
+format: 1
+name: gcp
+title: Google Cloud
+description: >-
+  Calls Google Cloud (Vertex AI) with your service account key. The key stays in Lid; it never
+  enters a sandbox.
+credential_types:
+  - name: gcp-service-account
+    path: credential-types/gcp-service-account
