@@ -37,14 +37,15 @@ use wasmtime::{
 };
 
 pub mod bindings {
-    wasmtime::component::bindgen!({ path: "../wit", world: "credential-type" });
+    wasmtime::component::bindgen!({ path: "../wit/0.3.0", world: "credential-type" });
 }
 
 pub use bindings::lid::credential_type::host::{HttpReq, HttpResp};
 use bindings::lid::credential_type::{host, types};
 pub use types::{
-    AppliesTo, CommandDef, Delivery, DeviceCode, ErrorKind, Field, FieldKind, OnResponseResult, Refreshed, Request,
-    ResponseMeta, Step, StepError, Stored, TypeMetadata,
+    AppliesTo, CommandDef, Delivery, DeviceCode, ErrorKind, Field, FieldKind, OnResponseResult, OpResult,
+    OperationSpec, PayloadHash, Refreshed, Request, ResponseMeta, SandboxKind, SigningScope, Step, StepError, Stored,
+    TypeMetadata,
 };
 
 pub const MEMORY: usize = 64 << 20;
@@ -175,8 +176,10 @@ pub fn non_public(ip: IpAddr) -> bool {
 }
 
 /// Whether `host` matches one of the type's host patterns (contract amendment 3.1): a full
-/// host name in which a `*` label matches exactly one DNS label (`[a-z0-9-]{1,63}`). The host
-/// must be lower-case, without a trailing dot, and not an IP literal.
+/// host name in which a `*` label matches exactly one DNS label (`[a-z0-9-]{1,63}`), or one that
+/// starts with `**.` and matches one or more labels in front of the literal rest (#117 contract
+/// §1.2; at least two literal labels). The host must be lower-case, without a trailing dot, and
+/// not an IP literal.
 pub fn matches_pattern(host: &str, patterns: &[String]) -> bool {
     let label = |l: &str| {
         (1..=63).contains(&l.len())
@@ -187,6 +190,12 @@ pub fn matches_pattern(host: &str, patterns: &[String]) -> bool {
         return false;
     }
     patterns.iter().any(|p| {
+        if let Some(rest) = p.strip_prefix("**.") {
+            return rest.split('.').count() >= 2
+                && host.len() > rest.len() + 1
+                && host.ends_with(rest)
+                && host[..host.len() - rest.len()].ends_with('.');
+        }
         let (hl, pl): (Vec<&str>, Vec<&str>) = (host.split('.').collect(), p.split('.').collect());
         hl.len() == pl.len() && hl.iter().zip(&pl).all(|(h, p)| *p == "*" || h == p)
     })
@@ -510,6 +519,38 @@ impl Harness {
                 if v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
                     bail!("apply set a header value with a line break");
                 }
+            }
+        }
+        Ok((r, store.into_data().trace))
+    }
+
+    /// `operation`, then the host's checks (#117 contract §1.3, AI20): the name must be in the
+    /// metadata, and a `sandbox` operation's result needs an `expires-at` at most an hour ahead.
+    /// Network as in `refresh`.
+    pub fn operation(
+        &self,
+        net: Net,
+        now: u64,
+        current: &Stored,
+        name: &str,
+        input: &[(String, String)],
+    ) -> CallResult<Result<OpResult, StepError>> {
+        if stored_size(current) + values_size(input) + name.len() > MAX_VALUES {
+            bail!("refused: values over the cap");
+        }
+        let (meta, _) = self.metadata()?;
+        let Some(spec) = meta.operations.iter().find(|o| o.name == name) else {
+            bail!("unknown_operation");
+        };
+        let sandbox = spec.sandbox;
+        let (mut store, inst) = self.instantiate(SLOW_DEADLINE_MS, Some(net), now)?;
+        let r = inst.call_operation(&mut store, current, name, &input.to_vec())?;
+        if let Ok(res) = &r {
+            if values_size(&res.values) > MAX_VALUES {
+                bail!("operation result over the cap");
+            }
+            if sandbox && !res.expires_at.is_some_and(|e| e <= now + 3600) {
+                bail!("operation_lifetime");
             }
         }
         Ok((r, store.into_data().trace))
