@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests scripts/gcloud-setup.sh in a scratch HOME with a fake gcloud: the project from the
-# parameter or from the key's project_id, the region, the env file, running twice, and the
+# parameter or from the key's project_id, the region, the CA setting, the profile.d file, running twice, and the
 # failures (no gcloud, no key file).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -36,17 +36,13 @@ PATH="$path" bash "$tmp/run.sh"
 grep -qx "auth activate-service-account --key-file=$HOME/.config/lid/gcp-key.json --quiet" "$GCLOUD_LOG" || fail "activate"
 grep -qx "config set project key-project-1 --quiet" "$GCLOUD_LOG" || fail "project from the key"
 grep -q "region" "$GCLOUD_LOG" && fail "a region was set"
-env_file="$HOME/.config/lid/gcp-env.sh"
-grep -qx "export GOOGLE_APPLICATION_CREDENTIALS=$HOME/.config/lid/gcp-key.json" "$env_file" || fail "adc variable"
-grep -qx "export CLOUDSDK_CORE_PROJECT=key-project-1" "$env_file" || fail "project variable"
-grep -q REGION "$env_file" && fail "region variable"
+grep -qx "config set core/custom_ca_certs_file /etc/ssl/certs/ca-certificates.crt --quiet" "$GCLOUD_LOG" || fail "ca bundle"
 
-# Twice: the same result.
-cp "$env_file" "$tmp/env1"
+# Twice: the same calls, nothing else.
+cp "$GCLOUD_LOG" "$tmp/first.log"
 : > "$GCLOUD_LOG"
 PATH="$path" bash "$tmp/run.sh"
-cmp "$env_file" "$tmp/env1" || fail "not idempotent"
-[ "$(wc -l < "$GCLOUD_LOG")" = 2 ] || fail "second run did something else"
+cmp "$GCLOUD_LOG" "$tmp/first.log" || fail "not idempotent"
 for f in "$HOME"/.config/lid/*tmp*; do [ -e "$f" ] && fail "temp file left"; done
 
 # The parameter wins, and a region is set.
@@ -56,8 +52,6 @@ PATH="$path" bash "$tmp/run.sh"
 grep -qx "config set project my-project-9 --quiet" "$GCLOUD_LOG" || fail "project parameter"
 grep -qx "config set compute/region europe-west4 --quiet" "$GCLOUD_LOG" || fail "compute region"
 grep -qx "config set run/region europe-west4 --quiet" "$GCLOUD_LOG" || fail "run region"
-grep -qx "export GOOGLE_CLOUD_PROJECT=my-project-9" "$HOME/.config/lid/gcp-env.sh" || fail "project variable 2"
-grep -qx "export CLOUDSDK_COMPUTE_REGION=europe-west4" "$HOME/.config/lid/gcp-env.sh" || fail "region variable"
 
 # A key without a project_id and no parameter: no project is set, and the script still succeeds.
 fresh 3
@@ -65,15 +59,15 @@ printf '{"type":"service_account"}\n' > "$HOME/.config/lid/gcp-key.json"
 render "" ""
 PATH="$path" bash "$tmp/run.sh"
 grep -q "config set project" "$GCLOUD_LOG" && fail "a project was invented"
-grep -q CLOUDSDK_CORE_PROJECT "$HOME/.config/lid/gcp-env.sh" && fail "project variable invented"
 
-# The profile.d file only sources the env file.
-fresh 4
-render "p-12345" ""
-PATH="$path" bash "$tmp/run.sh"
-out=$(env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c ". files/lid-gcloud-profile.sh 2>/dev/null; echo \${CLOUDSDK_CORE_PROJECT:-unset}" || true)
-# profile.d reads /home/lid's file, which does not exist here: nothing is set and nothing fails.
-[ "$out" = unset ] || [ "$out" = p-12345 ] || fail "profile.d file"
+# The profile.d file, filled in the way Lid does: static, and the project only when set.
+profile() {
+  sed "s/{{params.project | shell}}/'$1'/" files/lid-gcloud-profile.sh > "$tmp/profile.sh"
+  env -i PATH=/usr/bin:/bin bash -c ". $tmp/profile.sh; echo \"\$GOOGLE_APPLICATION_CREDENTIALS|\${CLOUDSDK_CORE_PROJECT:-unset}|\${project:-nounset}\""
+}
+[ "$(profile "")" = "/home/lid/.config/lid/gcp-key.json|unset|nounset" ] || fail "profile.d without a project"
+[ "$(profile "p-12345")" = "/home/lid/.config/lid/gcp-key.json|p-12345|nounset" ] || fail "profile.d with a project"
+grep -q "gcp-env\|\. /" files/lid-gcloud-profile.sh && fail "profile.d sources a file"
 
 # Failures.
 fresh 5

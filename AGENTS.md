@@ -17,8 +17,8 @@ threat model, §2 WIT, §4 extensions, §6 `gcp-service-account`, amendments 1 t
   `net.rs` (the `Host` trait the logic is written against), `util.rs`.
 - `integrations/gcloud.yaml`, `files/`, `scripts/gcloud-setup.sh`: the `gcloud` integration (the
   format is lid-system-docs `docs/extensions.md`). Environment variables are not in the manifest
-  format: the boot script writes `~/.config/lid/gcp-env.sh` and `files/lid-gcloud-profile.sh` (to
-  `/etc/profile.d`) sources it. `schemas/`: vendored from lid-profiles (see its README). Check with
+  format: `files/lid-gcloud-profile.sh` (to `/etc/profile.d`, static: never source a file the sandbox
+  user can write) sets them for login shells. `schemas/`: vendored from lid-profiles (see its README). Check with
   `python3 -I scripts/validate-manifests.py`, `scripts/lint-scripts.sh` (shellcheck),
   `scripts/test-gcloud-setup.sh`.
 - `wit/0.3.0/`: vendored from lid-credentials; never edit here (see `wit/README.md`). The type is

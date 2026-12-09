@@ -1,6 +1,8 @@
-# Written by Lid's Google Cloud integration (lid-gcp). Login shells read the variables its boot
-# script resolved (the project, the region); nothing secret is in them.
-if [ -r /home/lid/.config/lid/gcp-env.sh ]; then
-  # shellcheck disable=SC1091
-  . /home/lid/.config/lid/gcp-env.sh
+# Written by Lid's Google Cloud integration (lid-gcp), filled in when the integration is applied.
+# Static on purpose: nothing here reads a file the sandbox user can write. Nothing secret.
+export GOOGLE_APPLICATION_CREDENTIALS=/home/lid/.config/lid/gcp-key.json
+project={{params.project | shell}}
+if [ -n "$project" ]; then
+  export CLOUDSDK_CORE_PROJECT="$project"
 fi
+unset project

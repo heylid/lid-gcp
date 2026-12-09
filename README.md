@@ -33,10 +33,12 @@ optional `region` become gcloud's defaults. Lid's egress proxy answers the sandb
 and swaps the placeholder for the real token; the real key never enters the sandbox. `mcp` (off by
 default) adds `@google-cloud/gcloud-mcp`, pinned in the manifest.
 
-The manifest format has no environment variables, so `scripts/gcloud-setup.sh` writes
-`~/.config/lid/gcp-env.sh` (`GOOGLE_APPLICATION_CREDENTIALS`, `CLOUDSDK_CORE_PROJECT`, ...) and
-`/etc/profile.d/lid-gcloud.sh` sources it in login shells. The key file's template
-`{{credentials.gcp.key_file_json}}` is a field of a wasm type: lid-profiles validates it from its
+The manifest format has no environment variables, so `/etc/profile.d/lid-gcloud.sh` (a static,
+root-owned file of the integration, filled in when applied) sets `GOOGLE_APPLICATION_CREDENTIALS`
+and, when the `project` parameter is set, `CLOUDSDK_CORE_PROJECT`: **only login shells get them**.
+Everything else works without them (gcloud's config, and the same placeholder key at the ADC
+path). The boot script also points gcloud at the system CA bundle, which holds Lid's egress CA.
+The key file's template `{{credentials.gcp.key_file_json}}` is a field of a wasm type: lid-profiles validates it from its
 epic-117 branch on (against `main` of lid-profiles it is refused).
 
 ## How it is laid out

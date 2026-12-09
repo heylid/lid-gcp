@@ -6,7 +6,8 @@ type and Lid's host (`typehost`). It belongs to the private `heylid/lid-credenti
 identical. Don't edit it here: change it in lid-credentials and copy it again. This repository
 builds against 0.3.0 only (0.1.0, the version of epic #96, is no longer vendored here).
 
-Copied from: heylid/lid-credentials at 8e364aa (branch `epic-117-aws-gcp-sandboxes`).
+Copied from: heylid/lid-credentials at 6f36b4a, the commit that last changed `wit/0.3.0/credential-type.wit` (branch
+`epic-117-aws-gcp-sandboxes`).
 
 lid-credentials' CI compares the copies; `scripts/check-wit.sh [branch]` does the same by hand
 (it needs `gh` with read access to lid-credentials).
