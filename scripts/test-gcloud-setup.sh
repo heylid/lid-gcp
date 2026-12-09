@@ -47,7 +47,7 @@ cp "$env_file" "$tmp/env1"
 PATH="$path" bash "$tmp/run.sh"
 cmp "$env_file" "$tmp/env1" || fail "not idempotent"
 [ "$(wc -l < "$GCLOUD_LOG")" = 2 ] || fail "second run did something else"
-ls "$HOME/.config/lid" | grep -q tmp && fail "temp file left"
+for f in "$HOME"/.config/lid/*tmp*; do [ -e "$f" ] && fail "temp file left"; done
 
 # The parameter wins, and a region is set.
 fresh 2
