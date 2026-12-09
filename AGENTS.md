@@ -4,18 +4,25 @@ The Google Cloud extension for Lid: the `gcp-service-account` credential type, a
 run by lid-credentials' `typehost`. Public, MIT. Built-in: Lid pins this repository's commit
 (lid-profiles, for `lid-extension.yaml`) and a release's `gcp-service-account-<version>.wasm` by
 sha256 (lid-credentials). How work moves across Lid is in `heylid/lid-system-docs`
-`CONTRIBUTING.md`; this repository came from epic heylid/lid-system-docs#96, whose contract (§1
+`CONTRIBUTING.md`; this repository came from epic heylid/lid-system-docs#96 (grown in #117: WIT 0.3.0, operations, the `gcloud` integration), whose contract (§1
 threat model, §2 WIT, §4 extensions, §6 `gcp-service-account`, amendments 1 to 4) binds it.
 
 ## Layout
 
 - `lid-extension.yaml`: the manifest (`credential_types`; the format is lid-system-docs
   `docs/extensions.md`).
-- `credential-types/gcp-service-account/src/`: `lib.rs` (metadata, `connect`, refresh, apply, the
-  Vertex locations, the component's exports), `key.rs` (the key file's checks and the RS256
-  assertion), `token.rs` (the exchange and its errors), `state.rs` (the opaque state), `redact.rs`,
+- `credential-types/gcp-service-account/src/`: `lib.rs` (metadata, `connect`, refresh, apply,
+  the operations, the component's exports), `key.rs` (the key file's checks and the RS256
+  assertion), `token.rs` (the exchange, the ID-token grant and their errors), `state.rs` (the opaque state), `redact.rs`,
   `net.rs` (the `Host` trait the logic is written against), `util.rs`.
-- `wit/`: vendored from lid-credentials; never edit here (see `wit/README.md`).
+- `integrations/gcloud.yaml`, `files/`, `scripts/gcloud-setup.sh`: the `gcloud` integration (the
+  format is lid-system-docs `docs/extensions.md`). Environment variables are not in the manifest
+  format: `files/lid-gcloud-profile.sh` (to `/etc/profile.d`, static: never source a file the sandbox
+  user can write) sets them for login shells. `schemas/`: vendored from lid-profiles (see its README). Check with
+  `python3 -I scripts/validate-manifests.py`, `scripts/lint-scripts.sh` (shellcheck),
+  `scripts/test-gcloud-setup.sh`.
+- `wit/0.3.0/`: vendored from lid-credentials; never edit here (see `wit/README.md`). The type is
+  built against 0.3.0 only.
 - `harness/`: wasmtime with typehost's linker and limits, a fake network (`src/lib.rs`), and the
   tests that cross the boundary (`tests/gcp.rs`, `tests/boundary.rs`). Keep its limits equal to
   typehost's (contract §1.1–§1.3, §1.5, §2) when either changes. `tests/keys/`: throwaway test
@@ -32,7 +39,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy --target wasm32-unknown-unknown -p lid-gcp-type --locked -- -D warnings
 scripts/repro.sh                                      # two builds compared
-scripts/check-wit.sh <branch>                         # wit/ vs lid-credentials'
+scripts/check-wit.sh <branch>                         # wit/0.3.0/ vs lid-credentials'
 ```
 
 On the shared laptop, run cargo through `lid-cargo` (`CARGO_CMD=lid-cargo scripts/test.sh`).
@@ -50,10 +57,10 @@ On the shared laptop, run cargo through `lid-cargo` (`CARGO_CMD=lid-cargo script
   (randomness, clocks, files). `rsa` pulls in `rand`; its `getrandom` is a custom source that
   always fails (`lib.rs`), so a code path that asks for randomness fails instead of reading
   something. A harness test checks the imports.
-- **Hosts are exact** (amendment 4.2): `oauth2.googleapis.com`, `aiplatform.googleapis.com` and
-  `<location>-aiplatform.googleapis.com` for each of `LOCATIONS`. A new Vertex location is a
-  release of the type (and a pin bump in lid-credentials); never a `*`. `apply` authenticates
-  Vertex's hosts only.
+- **Hosts** (#117 contract §4.3): `**.googleapis.com` and `**.gke.goog`, nothing wider; `apply`
+  checks the same suffixes with at least one label in front. The `operation`s are `sandbox: true`:
+  every result carries an `expires-at` at most an hour ahead (the host refuses otherwise, AI20),
+  and no operation may return the key, the assertion or a stored token.
 - **Stored data is a contract:** field names, `state`'s JSON (`v: 1`) and what `connect` stores
   are read by later versions. Changing them needs a version and a reader for the old form.
 - **Signing:** every JWT the tests make is verified with `ring`, which is independent of the

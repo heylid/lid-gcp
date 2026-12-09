@@ -4,11 +4,11 @@
 
 use serde::Deserialize;
 
-use crate::key::{ServiceAccount, TOKEN_URL};
+use crate::key::{Ask, ServiceAccount, TOKEN_URL};
 use crate::net::{Fail, Host, HttpReq, send, transient};
 use crate::redact::{Redactor, UPSTREAM_MAX};
 use crate::state::{State, is_token};
-use crate::util::form_encode;
+use crate::util::{base64url_decode, form_encode};
 
 /// Google issues an hour; anything shorter than this is not a usable token.
 const MIN_LIFETIME: u64 = 60;
@@ -21,6 +21,7 @@ struct Answer {
     token_type: Option<String>,
     error: Option<String>,
     error_description: Option<String>,
+    id_token: Option<String>,
 }
 
 /// An error code from the endpoint: a short snake_case word, or nothing.
@@ -90,10 +91,11 @@ pub fn redactor(acct: &ServiceAccount, key_json: &str, assertion: Option<&str>) 
     r
 }
 
-/// Signs an assertion and exchanges it. Returns the new state and when the token expires.
-pub fn exchange<H: Host>(h: &mut H, acct: &ServiceAccount, key_json: &str) -> Result<(State, u64), Fail> {
+/// Signs an assertion for `ask` and posts it to the token endpoint; a `200` answer is returned,
+/// any other status is the error.
+fn post<H: Host>(h: &mut H, acct: &ServiceAccount, key_json: &str, ask: Ask<'_>) -> Result<Answer, Fail> {
     let now = h.now();
-    let assertion = acct.assertion(now).map_err(|e| Fail::Other(e.into()))?;
+    let assertion = acct.assertion_for(now, ask).map_err(|e| Fail::Other(e.into()))?;
     let red = redactor(acct, key_json, Some(&assertion));
     let body = form_encode(&[
         ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
@@ -110,7 +112,6 @@ pub fn exchange<H: Host>(h: &mut H, acct: &ServiceAccount, key_json: &str) -> Re
             body: body.into_bytes(),
         },
     )?;
-    let unreadable = || Fail::Other("Google's token endpoint answered with something the type can't read".into());
     let answer: Answer = serde_json::from_slice(&resp.body).map_err(|_| {
         if resp.status == 200 {
             unreadable()
@@ -124,6 +125,17 @@ pub fn exchange<H: Host>(h: &mut H, acct: &ServiceAccount, key_json: &str) -> Re
     if resp.status != 200 {
         return Err(refusal(&red, resp.status, &answer));
     }
+    Ok(answer)
+}
+
+fn unreadable() -> Fail {
+    Fail::Other("Google's token endpoint answered with something the type can't read".into())
+}
+
+/// Signs an assertion and exchanges it. Returns the new state and when the token expires.
+pub fn exchange<H: Host>(h: &mut H, acct: &ServiceAccount, key_json: &str) -> Result<(State, u64), Fail> {
+    let now = h.now();
+    let answer = post(h, acct, key_json, Ask::AccessToken)?;
     let token = answer.access_token.filter(|t| is_token(t)).ok_or_else(unreadable)?;
     if !answer
         .token_type
@@ -146,4 +158,29 @@ pub fn exchange<H: Host>(h: &mut H, acct: &ServiceAccount, key_json: &str) -> Re
         },
         expires_at,
     ))
+}
+
+/// The `exp` claim of a JWT (not verified: Google just answered it over TLS).
+fn jwt_exp(jwt: &str) -> Option<u64> {
+    let payload = jwt.split('.').nth(1)?;
+    let claims: serde_json::Value = serde_json::from_slice(&base64url_decode(payload)?).ok()?;
+    claims.get("exp")?.as_u64()
+}
+
+/// An ID token for `audience` (the JWT grant with `target_audience`). Returns the token and when
+/// it expires: its own `exp`, capped at an hour from now (the host refuses more, AI20).
+pub fn id_token<H: Host>(
+    h: &mut H,
+    acct: &ServiceAccount,
+    key_json: &str,
+    audience: &str,
+) -> Result<(String, u64), Fail> {
+    let now = h.now();
+    let answer = post(h, acct, key_json, Ask::IdToken { audience })?;
+    let token = answer.id_token.filter(|t| is_token(t)).ok_or_else(unreadable)?;
+    let exp = jwt_exp(&token).ok_or_else(unreadable)?;
+    if exp <= now + MIN_LIFETIME {
+        return Err(unreadable());
+    }
+    Ok((token, exp.min(now + MAX_LIFETIME)))
 }

@@ -42,7 +42,8 @@ not exist: a key Google refuses needs a new key (connect a new credential).
 
 `refresh` (and `connect`) sign an RS256 JWT: header `{"alg":"RS256","typ":"JWT","kid":
 <private_key_id>}`; claims `iss` = `sub` = `client_email`, `aud` = `https://oauth2.googleapis.com/token`,
-`scope` = `https://www.googleapis.com/auth/cloud-platform`, `iat` = now (the host's clock),
+`scope` = `https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email`
+(`userinfo.email` is what GKE's auth plugin asks for besides `cloud-platform`), `iat` = now (the host's clock),
 `exp` = now + 3600. They POST it to `https://oauth2.googleapis.com/token` (a constant: nothing
 read from the key or an answer chooses it) as `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`
 and `assertion`. The answer must be JSON with `token_type` `Bearer`, an `access_token` of at
@@ -56,17 +57,36 @@ credential needs a new key: `needs-reauth` on refresh; a key created seconds ago
 until Google knows it); a clock complaint, throttling, a 5xx, a network error or an unreadable answer
 are a transient failure that the host retries.
 
-`apply` sets `authorization: Bearer <token>` for an https request to Vertex AI's hosts (no user
-info, port 443 or none), and refuses everything else and an expired or missing token. It reads
-no key and has no network.
+`apply` sets `authorization: Bearer <token>` for an https request to a host under `googleapis.com`
+or `gke.goog` (at least one label in front; no user info, port 443 or none), and refuses everything
+else and an expired or missing token. It ignores the request's `headers`, `scope` and `payload`
+(WIT 0.3.0), reads no key and has no network.
+
+## Operations (`sandbox: google`)
+
+The type declares `sandbox: google` (WIT 0.3.0): lid-credentials can bind it in sandboxes through
+its Google adapter, which answers the sandbox's token requests itself and swaps the placeholder
+bearer for the real one. Two operations, both `sandbox: true` (the result goes to sandbox code, so
+the host requires `expires-at` at most an hour ahead). Each signs a fresh assertion and calls the
+token endpoint (so each has network, like `refresh`); neither changes the stored credential.
+
+- **`id-token`** `{audience}`: the JWT grant with `target_audience` instead of `scope`. Returns
+  `{id_token}` and `expires_at` = the token's `exp` capped at now + 3600. `audience` is 1 to 1024
+  printable characters without spaces (a Cloud Run URL, an OAuth client id). An answer without a
+  readable JWT with a future `exp` is a provider error.
+- **`access-token`** (no input): a fresh access token, `{token}`, `expires_at` = now + `expires_in`
+  (at most 3600). For GKE's fallback when the cluster is not a `*.gke.goog` endpoint.
+
+Errors are like a step's: Google refusing the key or the request is `refused`, throttling, 5xx,
+the network or an unreadable answer is `provider`; never carrying the key, the assertion or a token.
 
 ## Hosts
 
-Exact names, no `*`: `oauth2.googleapis.com` (the type's own `http-request`),
-`aiplatform.googleapis.com` (Vertex's `global`) and `<location>-aiplatform.googleapis.com` for
-each location in `LOCATIONS` (`src/lib.rs`, taken from [Google's list of Vertex AI generative AI
-locations](https://cloud.google.com/vertex-ai/generative-ai/docs/learn/locations)). A new
-location needs a release of the type. `on-response` is off.
+`**.googleapis.com` and `**.gke.goog` (WIT 0.3.0: one or more labels in front of the literal
+rest), for `apply` and the type's own `http-request` (the token endpoint,
+`oauth2.googleapis.com`, is under the first). Before 0.2.0 of the type the hosts were exact and
+Vertex's only; Vertex's regional hosts are under the first pattern now, so a new Vertex location
+needs no release. `on-response` is off.
 
 ## What an error carries
 
@@ -78,10 +98,12 @@ again.
 
 ## Not supported
 
-- **Multi-region endpoints** (`us` and `eu`, at `aiplatform.us.rep.googleapis.com` and
-  `aiplatform.eu.rep.googleapis.com`) are a non-goal: the host list is the regional locations and
-  `global` only, and lid-profiles' location pattern does not accept `us` or `eu`. Use a regional
-  location of the continent you need.
+- **Multi-region Vertex endpoints** (`us` and `eu`, at `aiplatform.us.rep.googleapis.com` and
+  `aiplatform.eu.rep.googleapis.com`) are a non-goal of the Vertex integration: lid-profiles'
+  location pattern does not accept `us` or `eu`. Use a regional location of the continent you need.
+- **Anything that signs locally with the key or asks Google to**: GCS signed URLs made with the
+  key, impersonation (`generateAccessToken`, `signJwt`, `signBlob`), creating service-account keys.
+  The proxy refuses them (#117 AI17).
 
 ## Known advisory: RUSTSEC-2023-0071 (Marvin, `rsa` 0.9)
 

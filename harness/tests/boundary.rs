@@ -101,7 +101,7 @@ fn req(url: &str) -> HttpReq {
     }
 }
 
-/// The `gcp-service-account` type's patterns (amendment 4.2): exact hosts.
+/// The `gcp-service-account` type's patterns (#117 contract §4.3): `**.googleapis.com` and `**.gke.goog`.
 fn patterns() -> Vec<String> {
     gcp_service_account::host_patterns()
 }
@@ -114,6 +114,9 @@ fn the_network_checks() {
         "https://oauth2.googleapis.com/token",
         "https://oauth2.googleapis.com:443/token",
         "https://OAUTH2.googleapis.com/token",
+        "https://storage.googleapis.com/",
+        "https://my-bucket.storage.googleapis.com/",
+        "https://gke-abc.us-central1.gke.goog/",
     ] {
         assert!(check_request(&req(good), &patterns, &public).is_ok(), "{good}");
     }
@@ -123,19 +126,18 @@ fn the_network_checks() {
         "https://evil.example/",
         "https://localhost.googleapis.com.evil.example/",
         "https://oauth2.googleapis.com.evil.example/",
-        "https://eviloauth2.googleapis.com/",
+        "https://eviloauth2.googleapis.com.evil.example/",
+        "https://evilgoogleapis.com/",
+        "https://googleapis.com/",
+        "https://gke.goog/",
+        "https://evil-gke.goog/",
         "http://oauth2.googleapis.com/token",
         "https://oauth2.googleapis.com:8443/token",
         "https://user:pw@oauth2.googleapis.com/token",
         "https://[::1]/",
-        // Pattern misses: Google names a customer or an attacker may control or that the type
-        // does not own (storage, a made-up location, an extra label, a trailing dot).
-        "https://storage.googleapis.com/",
-        "https://my-bucket.storage.googleapis.com/",
-        "https://www.googleapis.com/",
+        // Pattern misses: names outside the two suffixes, and a trailing dot.
         "https://metadata.google.internal/",
-        "https://attacker-aiplatform.googleapis.com/",
-        "https://x.us-east5-aiplatform.googleapis.com/",
+        "https://storage.google.com/",
         "https://oauth2.googleapis.com./token",
     ] {
         assert!(check_request(&req(bad), &patterns, &public).is_err(), "{bad}");
@@ -169,14 +171,22 @@ fn patterns_and_shown_urls() {
     assert!(matches_pattern("oauth2.googleapis.com", &p));
     assert!(matches_pattern("aiplatform.googleapis.com", &p));
     assert!(matches_pattern("us-east5-aiplatform.googleapis.com", &p));
+    assert!(matches_pattern("storage.googleapis.com", &p));
+    assert!(matches_pattern("a.b.googleapis.com", &p));
+    assert!(matches_pattern("x.gke.goog", &p));
+    assert!(matches_pattern("gke-1.us-central1.gke.goog", &p));
     for miss in [
         "googleapis.com.evil.example",
         "evilgoogleapis.com",
         ".googleapis.com",
-        "storage.googleapis.com",
-        "x.aiplatform.googleapis.com",
-        "us-east99-aiplatform.googleapis.com",
+        "googleapis.com",
+        "gke.goog",
+        "goog",
+        "evil-gke.goog",
+        "x.gke.goog.evil.example",
         "aiplatform..googleapis.com",
+        "a..gke.goog",
+        "-.googleapis.com.",
         "Oauth2.googleapis.com",
         "oauth2.googleapis.com.",
         "1.2.3.4",
@@ -185,7 +195,8 @@ fn patterns_and_shown_urls() {
     }
     assert!(shown_url_ok("https://oauth2.googleapis.com/x", &p));
     assert!(!shown_url_ok("http://oauth2.googleapis.com/x", &p));
-    assert!(!shown_url_ok("https://storage.googleapis.com/x", &p));
+    assert!(shown_url_ok("https://storage.googleapis.com/x", &p));
+    assert!(!shown_url_ok("https://storage.google.com/x", &p));
 }
 
 #[test]

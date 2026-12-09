@@ -1,0 +1,88 @@
+name: gcloud
+title: Google Cloud
+description: >-
+  Signs gcloud, Google's client libraries and Terraform in to Google Cloud with a service
+  account's key, so the agent can work in a project. The key stays in Lid: the sandbox holds a
+  placeholder that Lid's egress proxy swaps for a real token. Optionally adds the gcloud MCP
+  server.
+min_size: null
+instructions: |
+  `gcloud` is signed in as the service account (`gcloud auth list`), with a default project
+  (`gcloud config get project`) and, if one was set, a default region. The client libraries
+  (Application Default Credentials) and Terraform's google provider use the same account. No
+  real key or token is in this sandbox: the key file at ~/.config/lid/gcp-key.json (also
+  ~/.config/gcloud/application_default_credentials.json) is a placeholder, and Lid replaces it
+  with the real credential on the way out, so do not look for the account's real key.
+
+  What works: gcloud, the client libraries in any language, Terraform's google provider,
+  Vertex AI, Cloud Run, GCS and the other Google APIs. For a GKE cluster, prefer the DNS
+  endpoint: `gcloud container clusters get-credentials NAME --location LOC --dns-endpoint`.
+  For a private Cloud Run service, an ID token for its URL works:
+  `gcloud auth print-identity-token --audiences=URL`, or the client library's ID token
+  helper with the same audience.
+
+  What does not work, and Lid refuses on purpose: signed URLs made with the key itself
+  (`gcloud storage sign-url`, the libraries' V4 signing), impersonating another service
+  account (`--impersonate-service-account`, `generateAccessToken`, `signJwt`, `signBlob`),
+  or creating service account keys. The account can only do what its own IAM roles allow.
+parameters:
+  - name: project
+    title: Project
+    description: >-
+      The default project (gcloud's core/project and the client libraries' project). When
+      empty, the project of the service account's key is used.
+    scope: instance
+    kind: string
+    required: false
+    max_length: 30
+    pattern: "([a-z][a-z0-9-]{4,28}[a-z0-9])?"
+  - name: region
+    title: Region
+    description: The default region (gcloud's compute/region and run/region), for example us-central1. Optional.
+    scope: instance
+    kind: string
+    required: false
+    max_length: 40
+    pattern: "([a-z]+-[a-z]+[0-9]+)?"
+  - name: mcp
+    title: gcloud MCP server
+    description: Give the agent Google's gcloud MCP server (runs gcloud commands as this account).
+    scope: attachment
+    kind: bool
+    default: false
+credentials:
+  - name: gcp
+    title: Google Cloud service account key
+    description: >-
+      A service account's JSON key file. Give the account only the roles the agent needs. The
+      key is stored in Lid and never enters a sandbox.
+    accepts:
+      - type: gcp-service-account
+files:
+  - path: /home/lid/.config/lid/gcp-key.json
+    source: files/gcp-key.json
+    mode: "0600"
+    owner: lid
+    write: boot
+  - path: /home/lid/.config/gcloud/application_default_credentials.json
+    source: files/gcp-key.json
+    mode: "0600"
+    owner: lid
+    write: boot
+  - path: /etc/profile.d/lid-gcloud.sh
+    source: files/lid-gcloud-profile.sh
+    mode: "0644"
+    owner: root
+    write: boot
+scripts:
+  - source: scripts/gcloud-setup.sh
+    run: boot
+    timeout_s: 120
+mcp:
+  - name: mcp
+    title: gcloud
+    transport: stdio
+    command: "npx -y @google-cloud/gcloud-mcp@0.5.3"
+    env:
+      GOOGLE_APPLICATION_CREDENTIALS: /home/lid/.config/lid/gcp-key.json
+    when: {param: mcp}
