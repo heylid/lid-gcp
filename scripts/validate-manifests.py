@@ -6,6 +6,7 @@ Also checks that every `source:` file exists and stays inside the repo, and that
 """
 import json
 import pathlib
+import re
 import sys
 
 import jsonschema
@@ -42,14 +43,15 @@ for rel in ext.get("integrations", []):
             elif not p.is_file():
                 errors.append(f"{rel}: source {src} does not exist")
 
-# The MCP server's pinned version is in the manifest (npx fallback) and in the install script.
-import re
-
+# The MCP server's pinned version must be the same in both places of its command (the image's marker
+# and the npx fallback).
 gcloud = yaml.safe_load((root / "integrations/gcloud.yaml").read_text())
-pins = {m.group(1) for s in gcloud.get("mcp", []) for m in re.finditer(r"gcloud-mcp@([0-9][^\s'\"]*)", s.get("command", ""))}
-installed = re.search(r"^version=(\S+)$", (root / "scripts/gcloud-mcp-install.sh").read_text(), re.M)
-if len(pins) != 1 or not installed or installed.group(1) not in pins:
-    errors.append(f"gcloud-mcp: pinned versions differ (manifest {sorted(pins)}, install script {installed and installed.group(1)})")
+for m in gcloud.get("mcp", []):
+    cmd = m.get("command", "")
+    npx = set(re.findall(r"gcloud-mcp@([0-9][^\s'\"]*)", cmd))
+    marker = set(re.findall(r'\.version[^=]*= ([0-9][^\s;\]]*)', cmd))
+    if len(npx) != 1 or npx != marker:
+        errors.append(f"gcloud-mcp: pinned versions differ in the command (npx {sorted(npx)}, marker {sorted(marker)})")
 
 for t in ext.get("credential_types", []):
     if not (root / t["path"] / "Cargo.toml").is_file():

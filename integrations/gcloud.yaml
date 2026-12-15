@@ -78,20 +78,13 @@ scripts:
   - source: scripts/gcloud-setup.sh
     run: boot
     timeout_s: 120
-  # Installs the pinned MCP server ahead of time (a cold `npx -y` fetches its dependencies through
-  # the egress proxy slower than a session's handshake allows). A boot that already has it does
-  # nothing.
-  - source: scripts/gcloud-mcp-install.sh
-    run: boot
-    timeout_s: 900
-    when: {param: mcp}
 mcp:
   - name: mcp
     title: gcloud
     transport: stdio
-    # The installed binary (scripts/gcloud-mcp-install.sh), or npx at the same pinned version if
-    # the install is not there.
-    command: 'bin=/home/lid/.local/lid/gcloud-mcp/bin/gcloud-mcp; if [ -x "$bin" ]; then exec "$bin"; fi; exec npx -y @google-cloud/gcloud-mcp@0.5.3'
+    # The sandbox image's preinstalled server (lid-images) when its marker names the pinned version,
+    # else npx at the same pinned version (a cold npx can be slower than a session's handshake).
+    command: 'bin=/opt/lid/gcloud-mcp/bin/gcloud-mcp; if [ -x "$bin" ] && [ "$(cat /opt/lid/gcloud-mcp/.version 2>/dev/null)" = 0.5.3 ]; then exec "$bin"; fi; exec npx -y @google-cloud/gcloud-mcp@0.5.3'
     env:
       GOOGLE_APPLICATION_CREDENTIALS: /home/lid/.config/lid/gcp-key.json
     when: {param: mcp}

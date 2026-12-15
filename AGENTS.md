@@ -20,8 +20,9 @@ threat model, §2 WIT, §4 extensions, §6 `gcp-service-account`, amendments 1 t
   format: `files/lid-gcloud-profile.sh` (to `/etc/profile.d`, static: never source a file the sandbox
   user can write) sets them for login shells. `schemas/`: vendored from lid-profiles (see its README). Check with
   `python3 -I scripts/validate-manifests.py`, `scripts/lint-scripts.sh` (shellcheck),
-  `scripts/test-gcloud-setup.sh`, `scripts/test-gcloud-mcp-install.sh`. The gcloud MCP server is installed in boot by
-  `scripts/gcloud-mcp-install.sh` (when `mcp` is on); its version is pinned there and in the manifest (checked).
+  `scripts/test-gcloud-setup.sh`. The gcloud MCP server comes preinstalled in the sandbox image
+  (`/opt/lid/gcloud-mcp`, marker `.version`); the MCP command runs it when the marker matches the
+  pinned version and falls back to `npx` (versions in the command are checked to agree).
 - `wit/0.3.0/`: vendored from lid-credentials; never edit here (see `wit/README.md`). The type is
   built against 0.3.0 only.
 - `harness/`: wasmtime with typehost's linker and limits, a fake network (`src/lib.rs`), and the
