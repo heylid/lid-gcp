@@ -31,7 +31,14 @@ same at gcloud's Application Default Credentials path), `gcloud auth activate-se
 on every boot, and the project (the `project` parameter, or the key's own `project_id`) and the
 optional `region` become gcloud's defaults. Lid's egress proxy answers the sandbox's token requests
 and swaps the placeholder for the real token; the real key never enters the sandbox. `mcp` (off by
-default) adds `@google-cloud/gcloud-mcp`, pinned in the manifest.
+default) adds `@google-cloud/gcloud-mcp`, pinned (0.5.3). When `mcp` is on, a boot script
+(`scripts/gcloud-mcp-install.sh`, skipped when the pinned version is already installed) installs it with
+`npm install --global --prefix ~/.local/lid/gcloud-mcp --ignore-scripts`, and the MCP entry runs the
+installed binary, falling back to `npx -y` at the same version. A cold `npx` fetches the dependency tree
+through the egress proxy at about a second a package, which is longer than the 120 s a session allows a
+local server's handshake. The install runs in boot (the sandbox's `connect` and the MCP start wait for it),
+so the first boot with `mcp` on takes minutes longer; later boots take no time. The pinned version is in
+two places (the manifest and the script) and `scripts/validate-manifests.py` checks they agree.
 
 The manifest format has no environment variables, so `/etc/profile.d/lid-gcloud.sh` (a static,
 root-owned file of the integration, filled in when applied) sets `GOOGLE_APPLICATION_CREDENTIALS`
@@ -53,7 +60,7 @@ harness/                               tests only: runs a component the way Lid'
 tools/componentize/                    wraps the compiled module into a component (no WASI)
 scripts/                               build.sh, repro.sh, test.sh, check-wit.sh; the integration's setup
                                        script and its checks (validate-manifests.py, lint-scripts.sh,
-                                       test-gcloud-setup.sh)
+                                       test-gcloud-setup.sh, gcloud-mcp-install.sh and its test)
 ```
 
 ## Development

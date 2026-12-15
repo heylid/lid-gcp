@@ -42,6 +42,15 @@ for rel in ext.get("integrations", []):
             elif not p.is_file():
                 errors.append(f"{rel}: source {src} does not exist")
 
+# The MCP server's pinned version is in the manifest (npx fallback) and in the install script.
+import re
+
+gcloud = yaml.safe_load((root / "integrations/gcloud.yaml").read_text())
+pins = {m.group(1) for s in gcloud.get("mcp", []) for m in re.finditer(r"gcloud-mcp@([0-9][^\s'\"]*)", s.get("command", ""))}
+installed = re.search(r"^version=(\S+)$", (root / "scripts/gcloud-mcp-install.sh").read_text(), re.M)
+if len(pins) != 1 or not installed or installed.group(1) not in pins:
+    errors.append(f"gcloud-mcp: pinned versions differ (manifest {sorted(pins)}, install script {installed and installed.group(1)})")
+
 for t in ext.get("credential_types", []):
     if not (root / t["path"] / "Cargo.toml").is_file():
         errors.append(f"lid-extension.yaml: credential type {t['name']}: {t['path']}/Cargo.toml does not exist")
