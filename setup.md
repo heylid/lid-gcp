@@ -30,8 +30,8 @@ refused at once, and Lid shows the account's email.
 1. In the Google Cloud console open **IAM & Admin**, **Service accounts**, **Create service
    account** (<https://console.cloud.google.com/iam-admin/serviceaccounts/create>). Select the
    project, enter a name (the ID cannot be changed later), and click **Create and continue**.
-2. Under **Grant this service account access to the project** choose the roles (see below), then
-   **Continue**, **Done**. Skip the optional user and admin role fields.
+2. Optionally choose the IAM roles (see below) on the project in the next step, then
+   **Continue**, **Done**; you can also grant them later. Skip the optional user and admin role fields.
 3. Open the service account, the **Keys** tab, **Add key**, **Create new key**, key type
    **JSON**, **Create**. The file downloads once. Paste its contents into Lid's credential form,
    then delete the file.
@@ -53,8 +53,9 @@ can allow it for one project:
 
 1. **IAM & Admin**, **Organization policies**, pick the **project**, click the constraint, **Manage
    policy**.
-2. Under **Applies to** choose **Override parent's policy**, **Add a rule**, set **Enforcement** to
-   **Off**, then **Set policy**.
+2. For example: under **Applies to** choose **Override parent's policy**, **Add a rule**, set
+   **Enforcement** to **Off**, then **Set policy**. The console steps may differ for the managed
+   constraint.
 
 Lid cannot use another sign-in method: it takes a key. If the policy can't be relaxed, ask the
 administrator for an exemption (a tag-based exception on the project), or use a different way to
@@ -65,12 +66,12 @@ Source: [Restricting service account usage](https://docs.cloud.google.com/resour
 ## Roles for models (Vertex AI)
 
 1. Turn on the Vertex AI API in the project (`aiplatform.googleapis.com`, **APIs & Services**).
-2. Grant the service account **Vertex AI User** (`roles/aiplatform.user`) on the project. The
-   console may show the same role as **Agent Platform User**.
-3. **Gemini** models need nothing more. **Claude** models on Vertex must be enabled once in the
+2. Grant the service account `roles/aiplatform.user` on the project. Google now names it **Agent Platform User**; it was **Vertex AI User**. It is broad (it can also create and delete resources); this guide knows no narrower predefined role for calling models.
+3. For **Gemini** models this guide knows of nothing more. **Claude** models on Vertex must be enabled once in the
    project: open **Model Garden**, the model's card, click **Enable**, and follow the prompts. That
-   needs a person with a procurement role: `roles/consumerprocurement.entitlementManager` on the
-   project, or `roles/consumerprocurement.orderAdmin` (or Billing Admin) on the billing account.
+   needs a person with a procurement role, which depends on the offer: for a Standard Offer on the
+   billing account, `roles/consumerprocurement.orderAdmin` (least privilege) or Billing Admin; for a
+   project-level entitlement, `roles/consumerprocurement.entitlementManager` on the project.
    The service account does not need it. Some advanced models also ask you to accept an
    addendum once per project, which needs `aiplatform.consents.update` (`roles/aiplatform.admin`).
 4. In Lid's Vertex connection use a **regional** location of the continent you need (for example
@@ -86,7 +87,7 @@ Sources: [Enable partner models](https://docs.cloud.google.com/gemini/platform/m
 Give the service account only what the agent's tasks need; it can do whatever its IAM roles allow.
 Start from nothing and add, for example:
 
-- Look around: **Viewer** (`roles/viewer`) on the project.
+- Look around: a narrow predefined viewer role for the services in use. The basic **Viewer** role (`roles/viewer`) is broad, and Google advises against basic roles in production.
 - Cloud Storage: **Storage Object User** (`roles/storage.objectUser`) on the one bucket.
 - Cloud Run: **Cloud Run Developer** (`roles/run.developer`), and **Service Account User** on the
   service's runtime account.
@@ -115,9 +116,9 @@ the real key. Login shells also get `GOOGLE_APPLICATION_CREDENTIALS` and, with a
 | Credential needs a new key | Google refuses the key (deleted, disabled, or the account removed). There is no sign-in again: create a new key and connect it as a new credential. |
 | `FAILED_PRECONDITION: Key creation is not allowed on this service account.` | An organization policy blocks keys. See the section above. |
 | `403 ... Permission denied` or `PERMISSION_DENIED` on a call | The service account lacks the role, or the API is not enabled in the project (the error names it). Grant the role or enable the API. |
-| Vertex: `403`, or Claude is `not enabled` or `not found` | **Vertex AI User** is missing, the Vertex AI API is off, or the Claude model is not enabled in Model Garden for the project. Also check the location. |
-| Vertex: `404` for a location | The model isn't offered in that location, or the location is `us` or `eu`. Use a regional location. |
+| Vertex: a 403, or Claude is reported as not enabled or not found | `roles/aiplatform.user` (Agent Platform User) is missing, the Vertex AI API is off, or the Claude model is not enabled in Model Garden for the project. Also check the location. |
+| Vertex: a 404 for a location | The model isn't offered in that location, or the location is `us` or `eu`. Use a regional location. |
 | `gcloud` asks to log in, or the wrong project | `project` is empty or wrong in the integration. Set it, or `gcloud config set project ID`. |
 | A call is refused by Lid | One of the refused operations above. Use a key for the account that should do it. |
 
-Error wording is Google's and may differ.
+Error wording is Google's and may differ; rows without a quotation describe a symptom.
