@@ -30,8 +30,10 @@ ext = yaml.safe_load((root / "lid-extension.yaml").read_text())
 check(ext, load_schema("extension.json"), "lid-extension.yaml")
 integration_schema = load_schema("integration.json")
 # `probe` (epic 117 amendment, AI30) is added to lid-profiles' schema on its epic branch; until
-# the vendored copy has it, the check adds it here (shape: a tool name and at most 8 string
-# arguments of at most 1 KiB). Remove this when schemas/ is re-vendored with it.
+# the vendored copy has it, the check adds it here: a tool name and at most 8 top-level arguments
+# of any JSON (templating applies to string leaves), at most 3 deep and 1 KiB serialized (the
+# depth and size are checked below, as JSON Schema cannot count bytes). Remove this when schemas/
+# is re-vendored with it.
 _mcp = integration_schema["definitions"]["mcp"]["properties"]
 if "probe" not in _mcp:
     _mcp["probe"] = {
@@ -40,11 +42,7 @@ if "probe" not in _mcp:
         "required": ["tool", "arguments"],
         "properties": {
             "tool": {"type": "string", "minLength": 1, "maxLength": 128},
-            "arguments": {
-                "type": "object",
-                "maxProperties": 8,
-                "additionalProperties": {"type": "string", "maxLength": 1024},
-            },
+            "arguments": {"type": "object", "maxProperties": 8},
         },
     }
 for rel in ext.get("integrations", []):
@@ -73,6 +71,18 @@ for m in gcloud.get("mcp", []):
     if m.get("credential") not in slots:
         errors.append("gcloud mcp: credential must name a slot of the integration")
     probe = m.get("probe") or {}
+
+    def depth(v):
+        # An object or array is one level, and so are its members' levels below it.
+        if isinstance(v, dict):
+            return 1 + max(map(depth, v.values()), default=0)
+        if isinstance(v, list):
+            return 1 + max(map(depth, v), default=0)
+        return 0
+
+    args = probe.get("arguments", {})
+    if depth(args) > 3 or len(json.dumps(args, separators=(",", ":")).encode()) > 1024:
+        errors.append("gcloud mcp: probe arguments are at most 3 deep and 1 KiB serialized")
     if probe.get("tool") != "run_gcloud_command" or set(probe.get("arguments", {})) != {"command", "project"}:
         errors.append("gcloud mcp: the probe is run_gcloud_command with the arguments command and project")
     elif "--billing-project={{params.project}}" not in probe["arguments"]["command"]:
