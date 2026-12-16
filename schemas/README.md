@@ -4,8 +4,9 @@
 `heylid/lid-profiles` repository, which owns them (epic 99 contract, section 1.4). They are
 copied here because this public repository's CI cannot read a private one.
 
-Copied from: heylid/lid-profiles at 75b7d79e01cb9f11bba050a9f909ec553f65a48f (branch
-`epic-117-aws-gcp-sandboxes`, whose schemas are those of `main`).
+Copied from: heylid/lid-profiles at cb1c81a (branch `epic-117-aws-gcp-sandboxes`). It has the `credential` field of
+an MCP entry (epic 109) but not yet `probe` (epic 117, AI30): `scripts/validate-manifests.py`
+adds `probe` to the schema until a vendored copy has it.
 
 The schemas check shapes and limits only. lid-profiles' own build also checks names across the
 manifest, `when`, and the references in templates, **including the fields of a wasm type

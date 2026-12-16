@@ -31,13 +31,17 @@ same at gcloud's Application Default Credentials path), `gcloud auth activate-se
 on every boot, and the project (the `project` parameter, or the key's own `project_id`) and the
 optional `region` become gcloud's defaults. Lid's egress proxy answers the sandbox's token requests
 and swaps the placeholder for the real token; the real key never enters the sandbox. `mcp` (off by
-default) adds `@google-cloud/gcloud-mcp`, pinned (0.5.3). The sandbox image preinstalls it
-(heylid/lid-images, `/opt/lid/gcloud-mcp`, with a `.version` marker), because a cold `npx -y` through
-the egress proxy fetches about a hundred packages, slower than the 120 s a session allows a local
-server's handshake. The MCP entry runs the installed binary when the marker names the pinned
-version, and otherwise falls back to `npx -y` at the same version (an older image, or a bump here
-that the image does not have yet: bump the image first). `scripts/validate-manifests.py` checks the
-two versions in the command agree.
+default) is Google's **remote Cloud CLI MCP server** (`https://cloudcli.googleapis.com/mcp`, tools
+`run_gcloud_command` and `run_bq_command`): lid-sessions calls it through lid-credentials' forward, which adds
+the service account's bearer token, so it needs no sandbox and nothing is installed (the earlier sandbox
+`gcloud-mcp` variant is gone). It runs commands **inside Google Cloud as the service account**, where Lid
+cannot see them: Lid refuses commands that try to get credentials out and checks every answer, but the
+service account's IAM roles are the boundary. The instructions say what to set up (enable the Cloud CLI
+Execution API, grant `roles/mcp.toolUser`), which roles not to grant (those that mint credentials or act as
+other accounts), and to put `--billing-project` or `--project` on every command. A test run makes one
+read-only signed call, `probe`: `gcloud projects describe <project> --billing-project=<project>` (the
+`project` parameter; with none set, no probe). `probe` and `credential` on an MCP entry are read by
+lid-profiles (epic 117 amendment); until its schema has `probe`, `scripts/validate-manifests.py` adds it.
 
 The manifest format has no environment variables, so `/etc/profile.d/lid-gcloud.sh` (a static,
 root-owned file of the integration, filled in when applied) sets `GOOGLE_APPLICATION_CREDENTIALS`

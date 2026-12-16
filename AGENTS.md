@@ -20,9 +20,10 @@ threat model, §2 WIT, §4 extensions, §6 `gcp-service-account`, amendments 1 t
   format: `files/lid-gcloud-profile.sh` (to `/etc/profile.d`, static: never source a file the sandbox
   user can write) sets them for login shells. `schemas/`: vendored from lid-profiles (see its README). Check with
   `python3 -I scripts/validate-manifests.py`, `scripts/lint-scripts.sh` (shellcheck),
-  `scripts/test-gcloud-setup.sh`. The gcloud MCP server comes preinstalled in the sandbox image
-  (`/opt/lid/gcloud-mcp`, marker `.version`); the MCP command runs it when the marker matches the
-  pinned version and falls back to `npx` (versions in the command are checked to agree).
+  `scripts/test-gcloud-setup.sh`. The `mcp` entry is Google's remote Cloud
+  CLI server (`transport: http`, `credential: gcp`, a `probe`): no sandbox process; the forward in
+  lid-credentials authenticates it with this type's `apply` (so the type's hosts must keep
+  `**.googleapis.com`). Its instructions carry the residual-risk paragraph (heylid/lid-system-docs#117, AI35).
 - `wit/0.3.0/`: vendored from lid-credentials; never edit here (see `wit/README.md`). The type is
   built against 0.3.0 only.
 - `harness/`: wasmtime with typehost's linker and limits, a fake network (`src/lib.rs`), and the
