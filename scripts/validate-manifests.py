@@ -6,7 +6,6 @@ Also checks that every `source:` file exists and stays inside the repo, and that
 """
 import json
 import pathlib
-import re
 import sys
 
 import jsonschema
@@ -29,22 +28,8 @@ def check(doc, schema, label):
 ext = yaml.safe_load((root / "lid-extension.yaml").read_text())
 check(ext, load_schema("extension.json"), "lid-extension.yaml")
 integration_schema = load_schema("integration.json")
-# `probe` (epic 117 amendment, AI30) is added to lid-profiles' schema on its epic branch; until
-# the vendored copy has it, the check adds it here: a tool name and at most 8 top-level arguments
-# of any JSON (templating applies to string leaves), at most 3 deep and 1 KiB serialized (the
-# depth and size are checked below, as JSON Schema cannot count bytes). Remove this when schemas/
-# is re-vendored with it.
-_mcp = integration_schema["definitions"]["mcp"]["properties"]
-if "probe" not in _mcp:
-    _mcp["probe"] = {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["tool", "arguments"],
-        "properties": {
-            "tool": {"type": "string", "minLength": 1, "maxLength": 128},
-            "arguments": {"type": "object", "maxProperties": 8},
-        },
-    }
+# `probe`'s depth (at most 3) and serialized size (at most 1 KiB) are checked below: JSON Schema
+# can't express them.
 for rel in ext.get("integrations", []):
     doc = yaml.safe_load((root / rel).read_text())
     check(doc, integration_schema, rel)

@@ -41,7 +41,8 @@ Execution API, grant `roles/mcp.toolUser`), which roles not to grant (those that
 other accounts), and to put `--billing-project` or `--project` on every command. A test run makes one
 read-only signed call, `probe`: `gcloud projects describe <project> --billing-project=<project>` (the
 `project` parameter; with none set, no probe). `probe` and `credential` on an MCP entry are read by
-lid-profiles (epic 117 amendment); until its schema has `probe`, `scripts/validate-manifests.py` adds it.
+lid-profiles (epic 117 amendment); the vendored schema has both, and `scripts/validate-manifests.py`
+adds the depth and size limits of the probe's arguments, which a schema can't express.
 
 The manifest format has no environment variables, so `/etc/profile.d/lid-gcloud.sh` (a static,
 root-owned file of the integration, filled in when applied) sets `GOOGLE_APPLICATION_CREDENTIALS`
