@@ -49,8 +49,6 @@ root-owned file of the integration, filled in when applied) sets `GOOGLE_APPLICA
 and, when the `project` parameter is set, `CLOUDSDK_CORE_PROJECT`: **only login shells get them**.
 Everything else works without them (gcloud's config, and the same placeholder key at the ADC
 path). The boot script also points gcloud at the system CA bundle, which holds Lid's egress CA.
-The key file's template `{{credentials.gcp.key_file_json}}` is a field of a wasm type: lid-profiles validates it from its
-epic-117 branch on (against `main` of lid-profiles it is refused).
 
 ## How it is laid out
 
