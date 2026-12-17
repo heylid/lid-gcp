@@ -20,9 +20,10 @@ threat model, §2 WIT, §4 extensions, §6 `gcp-service-account`, amendments 1 t
   format: `files/lid-gcloud-profile.sh` (to `/etc/profile.d`, static: never source a file the sandbox
   user can write) sets them for login shells. `schemas/`: vendored from lid-profiles (see its README). Check with
   `python3 -I scripts/validate-manifests.py`, `scripts/lint-scripts.sh` (shellcheck),
-  `scripts/test-gcloud-setup.sh`. The gcloud MCP server comes preinstalled in the sandbox image
-  (`/opt/lid/gcloud-mcp`, marker `.version`); the MCP command runs it when the marker matches the
-  pinned version and falls back to `npx` (versions in the command are checked to agree).
+  `scripts/test-gcloud-setup.sh`. The `mcp` entry is Google's remote Cloud
+  CLI server (`transport: http`, `credential: gcp`, a `probe`): no sandbox process; the forward in
+  lid-credentials authenticates it with this type's `apply` (so the type's hosts must keep
+  `**.googleapis.com`). Its instructions carry the residual-risk paragraph (heylid/lid-system-docs#117, AI35).
 - `setup.md`: the setup guide (`setup:` in `lid-extension.yaml`; at most 16 KiB, no templates, a
   `## Failures` section). Keep it true to the key checks in `docs/gcp-service-account.md` and to
   what the sandbox refuses; `scripts/validate-manifests.py` checks its shape and
@@ -52,6 +53,13 @@ On the shared laptop, run cargo through `lid-cargo` (`CARGO_CMD=lid-cargo script
 
 ## Rules
 
+- **Never print a secret yourself**, not even to check its format: a key, a token, a `.env`
+  or credentials file. Load it into an environment variable and check it by its length or by
+  a request's status. (Guardrail 7 in
+  [CONTRIBUTING](https://github.com/heylid/lid-system-docs/blob/main/CONTRIBUTING.md#guardrails).)
+- **Clean up after your tests**: stop every process and remove every container your run
+  started, and check (`ps`, `docker ps`) before you report done. A container that was already
+  running belongs to other work: never reuse or stop it. (Guardrail 8.)
 - **Security is the bar** (the epic's §1). The type assumes hostile input: check the key again
   before anything is signed (`key.rs`), cap and strictly parse every answer, never echo an
   upstream body, never put the key, the assertion, a token or the state in an error or a log

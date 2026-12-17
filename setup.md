@@ -18,7 +18,7 @@ each use its own service account when you can.
 | Credential slot | Google Cloud service account key | The whole contents of the account's JSON key file, in Lid's credential form (never in the chat) |
 | Integration | Project | The default project id (for example `my-project-123`). Optional: when empty, the key's own `project_id` |
 | Integration | Region | The default region, for example `us-central1`. Optional |
-| Attachment | `mcp` (default off) | On adds Google's gcloud MCP server; it runs gcloud commands as this account |
+| Attachment | `mcp` (default off) | On adds Google's remote Cloud CLI MCP server (`cloudcli.googleapis.com`). It runs `gcloud` and `bq` commands inside Google Cloud as this account, where Lid cannot see them |
 | Vertex connection | project and location | The project id, and a regional location such as `us-east5` or `europe-west1` |
 
 Lid accepts only a JSON key whose `type` is `service_account`, with an RSA private key of 2048 to
@@ -95,6 +95,8 @@ Start from nothing and add, for example:
 - Artifact Registry: **Artifact Registry Writer** (`roles/artifactregistry.writer`).
 - Enabling an API needs a Service Usage role; prefer enabling APIs yourself.
 
+**Before turning `mcp` on:** enable the Cloud CLI Execution API (`cloudcli.googleapis.com`) in the project and grant the service account `roles/mcp.toolUser` (Google's MCP Tool User role). IAM is the limit: whatever the roles allow, the agent can do there. Do not grant roles that mint credentials or act as other accounts (for example Service Account Token Creator, Key Admin, Admin or User, Security Admin, Owner, Editor). The `project` setting should be set: the test run makes one read-only call (`gcloud projects describe`) on it, and makes none without it. Commands need `--billing-project=PROJECT` (or `--project=PROJECT`), with `=` before the value.
+
 For GKE, `gcloud container clusters get-credentials NAME --location LOC --dns-endpoint` works. A
 private Cloud Run service takes an ID token: `gcloud auth print-identity-token --audiences=URL`.
 
@@ -119,6 +121,9 @@ the real key. Login shells also get `GOOGLE_APPLICATION_CREDENTIALS` and, with a
 | Vertex: a 403, or Claude is reported as not enabled or not found | `roles/aiplatform.user` (Agent Platform User) is missing, the Vertex AI API is off, or the Claude model is not enabled in Model Garden for the project. Also check the location. |
 | Vertex: a 404 for a location | The model isn't offered in that location, or the location is `us` or `eu`. Use a regional location. |
 | `gcloud` asks to log in, or the wrong project | `project` is empty or wrong in the integration. Set it, or `gcloud config set project ID`. |
+| The MCP server answers that the quota project could not be identified | The command lacks `--billing-project=PROJECT` (or `--project=PROJECT`), with `=` between flag and value. |
+| The MCP server is refused, or its test fails | The Cloud CLI Execution API is off, the service account lacks `roles/mcp.toolUser`, or `project` is empty. |
 | A call is refused by Lid | One of the refused operations above. Use a key for the account that should do it. |
 
+MCP sources: [Cloud CLI MCP server](https://docs.cloud.google.com/sdk/reference/mcp), [MCP access control](https://docs.cloud.google.com/mcp/access-control).
 Error wording is Google's and may differ; rows without a quotation describe a symptom.

@@ -112,3 +112,13 @@ patched 0.9 release (the fix is in 0.10, still a pre-release). It does not apply
 key operated on is the caller's own, in a fresh wasm instance per call behind the host, where
 nobody can time the signing, and `apply` never touches the key. `rsa` moves to 0.10 when it is
 stable.
+
+## Remote MCP use (epic 117, amendment)
+
+The `gcloud` integration's `mcp` entry calls Google's remote Cloud CLI MCP server
+(`https://cloudcli.googleapis.com/mcp`) with this credential. lid-credentials' forward applies it
+(`apply`, `authorization: Bearer <token>`, the host is under `**.googleapis.com`); the type needs
+no change for it, and the token carries `cloud-platform`, which the server requires. Google answers
+an authentication failure as HTTP 401 or 403 with a normal JSON-RPC result that has `isError: true`
+(and a `WWW-Authenticate` header), not a JSON-RPC error; `initialize` and `tools/list` are
+anonymous, so only a `tools/call` proves the credential.
