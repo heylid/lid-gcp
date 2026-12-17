@@ -2,8 +2,11 @@ format: 1
 name: gcp
 title: Google Cloud
 description: >-
-  Calls Google Cloud (Vertex AI) with your service account key. The key stays in Lid; it never
-  enters a sandbox.
+  Signs the agent in to Google Cloud with your service account's key: gcloud, the client
+  libraries, Terraform and Vertex AI work in the sandbox, and the gcloud MCP server is available
+  if you turn it on. The key stays in Lid; it never enters a sandbox.
+integrations:
+  - integrations/gcloud.yaml
 credential_types:
   - name: gcp-service-account
     path: credential-types/gcp-service-account

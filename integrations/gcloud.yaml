@@ -1,0 +1,128 @@
+name: gcloud
+title: Google Cloud
+description: >-
+  Signs gcloud, Google's client libraries and Terraform in to Google Cloud with a service
+  account's key, so the agent can work in a project. The key stays in Lid: the sandbox holds a
+  placeholder that Lid's egress proxy swaps for a real token. Optionally adds Google's remote
+  Cloud CLI MCP server, which runs gcloud commands in Google Cloud as the service account.
+min_size: null
+instructions: |
+  `gcloud` is signed in as the service account (`gcloud auth list`), with a default project
+  (`gcloud config get project`) and, if one was set, a default region. The client libraries
+  (Application Default Credentials) and Terraform's google provider use the same account. No
+  real key or token is in this sandbox: the key file at ~/.config/lid/gcp-key.json (also
+  ~/.config/gcloud/application_default_credentials.json) is a placeholder, and Lid replaces it
+  with the real credential on the way out, so do not look for the account's real key.
+
+  What works: gcloud, the client libraries in any language, Terraform's google provider,
+  Vertex AI, Cloud Run, GCS and the other Google APIs. For a GKE cluster, prefer the DNS
+  endpoint: `gcloud container clusters get-credentials NAME --location LOC --dns-endpoint`.
+  For a private Cloud Run service, an ID token for its URL works:
+  `gcloud auth print-identity-token --audiences=URL`, or the client library's ID token
+  helper with the same audience.
+
+  What does not work, and Lid refuses on purpose: signed URLs made with the key itself
+  (`gcloud storage sign-url`, the libraries' V4 signing), impersonating another service
+  account (`--impersonate-service-account`, `generateAccessToken`, `signJwt`, `signBlob`),
+  or creating service account keys. The account can only do what its own IAM roles allow.
+
+  **The Google Cloud CLI MCP server** (when it is on, the tools `run_gcloud_command` and
+  `run_bq_command`) is different: it runs your commands inside Google Cloud, on Google's side, as
+  the same service account, not in this sandbox. **What this switch lets the agent do.** With it
+  on, the agent can run commands and code inside Google Cloud as your credential, in a place Lid
+  cannot see into. Lid refuses the obvious ways to get new credentials out, and checks every
+  answer before the agent reads it, but it detects only careless leaks: whatever your IAM policy
+  allows, the agent can do, and if it tries it can send data out by a path Lid does not see. Your
+  IAM policy is the limit. Give the service account only the permissions the agent needs, and keep
+  the switch off when you do not need it.
+
+  Set up once: in the project, enable the Cloud CLI Execution API (`cloudcli.googleapis.com`) and
+  grant the service account `roles/mcp.toolUser`. Do not grant it roles that mint credentials or
+  act as other accounts: `roles/iam.serviceAccountTokenCreator`,
+  `roles/iam.serviceAccountKeyAdmin`, `roles/iam.serviceAccountAdmin`,
+  `roles/iam.serviceAccountUser`, `roles/iam.securityAdmin`, `roles/storage.hmacKeyAdmin`, and the
+  broad `roles/owner` and `roles/editor`. Google's IAM deny policies can restrict the MCP tool
+  calls themselves (`mcp.tools.call`) but not what a command does once it runs, so the roles are
+  the boundary.
+
+  Using it: put `--billing-project=PROJECT` (or `--project=PROJECT`) on every command, with `=`
+  between a long flag and its value (without it Google answers "quota project could not be
+  identified"), and pass the project id in the tool's `project` argument. `gcloud auth` and
+  `gcloud config` commands are refused. Lid refuses commands that try to get credentials out
+  (`print-access-token`, `--impersonate-service-account`, service account keys, HMAC keys, signed
+  URLs, `gcloud iam service-accounts`). The test run of this server makes one read-only call
+  (`gcloud projects describe` on the `project` parameter); with no `project` set it makes none.
+parameters:
+  - name: project
+    title: Project
+    description: >-
+      The default project (gcloud's core/project and the client libraries' project, and the
+      project of the Cloud CLI MCP server's test call). When empty, the project of the service
+      account's key is used, and the MCP server's test run makes no call.
+    scope: instance
+    kind: string
+    required: false
+    max_length: 30
+    pattern: "([a-z][a-z0-9-]{4,28}[a-z0-9])?"
+  - name: region
+    title: Region
+    description: The default region (gcloud's compute/region and run/region), for example us-central1. Optional.
+    scope: instance
+    kind: string
+    required: false
+    max_length: 40
+    pattern: "([a-z]+-[a-z]+[0-9]+)?"
+  - name: mcp
+    title: Google Cloud CLI MCP server
+    description: >-
+      Give the agent Google's remote Cloud CLI MCP server (cloudcli.googleapis.com): it runs
+      gcloud and bq commands inside Google Cloud as this service account, where Lid cannot see
+      them. Whatever the account's IAM roles allow, the agent can do. Off by default.
+    scope: attachment
+    kind: bool
+    default: false
+credentials:
+  - name: gcp
+    title: Google Cloud service account key
+    description: >-
+      A service account's JSON key file. Give the account only the roles the agent needs. The
+      key is stored in Lid and never enters a sandbox.
+    accepts:
+      - type: gcp-service-account
+files:
+  - path: /home/lid/.config/lid/gcp-key.json
+    source: files/gcp-key.json
+    mode: "0600"
+    owner: lid
+    write: boot
+  - path: /home/lid/.config/gcloud/application_default_credentials.json
+    source: files/gcp-key.json
+    mode: "0600"
+    owner: lid
+    write: boot
+  - path: /etc/profile.d/lid-gcloud.sh
+    source: files/lid-gcloud-profile.sh
+    mode: "0644"
+    owner: root
+    write: boot
+scripts:
+  - source: scripts/gcloud-setup.sh
+    run: boot
+    timeout_s: 120
+mcp:
+  - name: mcp
+    title: Google Cloud CLI
+    transport: http
+    url: https://cloudcli.googleapis.com/mcp
+    credential: gcp
+    timeout_s: 300
+    # A test run makes this one read-only, signed call (it proves the credential, the API and
+    # roles/mcp.toolUser). Without --billing-project Google refuses ("quota project could not be
+    # identified"). The server's `project` argument takes the bare id. With no project set, the
+    # empty `project` argument drops the probe.
+    probe:
+      tool: run_gcloud_command
+      arguments:
+        command: "gcloud projects describe {{params.project}} --billing-project={{params.project}}"
+        project: "{{params.project}}"
+    when: {param: mcp}

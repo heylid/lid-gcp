@@ -1,7 +1,8 @@
-//! The `gcp-service-account` credential type (lid:credential-type@0.1.0; contract §6 and
-//! amendment 4 of heylid/lid-system-docs#96): authenticates requests to Google's Vertex AI with
-//! a service account's access token, which it gets by signing an RS256 JWT with the account's key
-//! and exchanging it at Google's token endpoint.
+//! The `gcp-service-account` credential type (lid:credential-type@0.3.0; contract §6 and
+//! amendment 4 of heylid/lid-system-docs#96, §1 and §4.3 of #117): authenticates requests to
+//! Google's APIs with a service account's access token, which it gets by signing an RS256 JWT with
+//! the account's key and exchanging it at Google's token endpoint. It also mints, on request, an
+//! ID token for an audience and a short-lived access token for a sandbox (the operations).
 //!
 //! The logic is written against [`net::Host`]; the component's exports (wasm32 only) pass the
 //! WIT imports in. Nothing here trusts its input: the key is checked again before anything is
@@ -10,7 +11,7 @@
 
 #[allow(dead_code, clippy::all, unsafe_op_in_unsafe_fn)]
 mod bindings {
-    wit_bindgen::generate!({ path: "../../wit", world: "credential-type" });
+    wit_bindgen::generate!({ path: "../../wit/0.3.0", world: "credential-type" });
 }
 
 pub mod key;
@@ -22,8 +23,8 @@ pub mod util;
 
 pub use bindings::lid::credential_type::types::ErrorKind;
 pub use bindings::lid::credential_type::types::{
-    AppliesTo, CommandDef, Delivery, Field, FieldKind, OnResponseResult, Refreshed, Request, ResponseMeta, Step,
-    StepError, Stored, TypeMetadata,
+    AppliesTo, CommandDef, Delivery, Field, FieldKind, OnResponseResult, OpResult, OperationSpec, PayloadHash,
+    Refreshed, Request, ResponseMeta, SandboxKind, SigningScope, Step, StepError, Stored, TypeMetadata,
 };
 use key::{MAX_KEY_JSON, ServiceAccount};
 use net::{Fail, Host};
@@ -31,68 +32,33 @@ use state::State;
 
 pub const SLUG: &str = "gcp-service-account";
 pub const KEY_FIELD: &str = "key_json";
-pub const OAUTH_HOST: &str = "oauth2.googleapis.com";
-/// Vertex's `global` endpoint (amendment 4.2).
-pub const GLOBAL_HOST: &str = "aiplatform.googleapis.com";
-/// The Vertex AI generative AI locations, each reached at `<location>-aiplatform.googleapis.com`
-/// (amendment 4.2). Taken from Google's list of Vertex AI generative AI locations,
-/// <https://cloud.google.com/vertex-ai/generative-ai/docs/learn/locations> (the Google, partner
-/// and open-model tables; read on 2026-12-07). A location not in it needs a new release of the
-/// type, and lid-profiles' save check refuses it by name.
-pub const LOCATIONS: &[&str] = &[
-    // United States
-    "us-west1",
-    "us-west4",
-    "us-central1",
-    "us-east1",
-    "us-east4",
-    "us-east5",
-    "us-south1",
-    // Americas
-    "northamerica-northeast1",
-    "southamerica-east1",
-    // Europe
-    "europe-west2",
-    "europe-west1",
-    "europe-west4",
-    "europe-west6",
-    "europe-west3",
-    "europe-north1",
-    "europe-central2",
-    "europe-west8",
-    "europe-southwest1",
-    "europe-west9",
-    // Asia Pacific
-    "asia-south1",
-    "asia-southeast1",
-    "asia-east2",
-    "asia-east1",
-    "asia-northeast1",
-    "australia-southeast1",
-    "asia-northeast3",
-    // Middle East
-    "me-west1",
-    "me-central1",
-    "me-central2",
-];
 pub const HEADERS: &[&str] = &["authorization"];
 /// Renew the access token when it has less than this left (the host's scheduler asks 5 minutes
 /// ahead).
 pub const RENEW_BEFORE: u64 = 600;
 
-/// The hosts the type's credentials may reach (amendment 4.2): exact names, no `*`. The token
-/// endpoint is for the type's own `http-request`; Vertex's are what `apply` authenticates.
+/// The suffixes of the hosts the type's credentials may reach (#117 contract §4.3): all of Google's
+/// APIs, and GKE's DNS endpoints. They include the token endpoint, which the type's own
+/// `http-request` needs.
+pub const HOST_SUFFIXES: &[&str] = &["googleapis.com", "gke.goog"];
+pub const ID_TOKEN: &str = "id-token";
+pub const ACCESS_TOKEN: &str = "access-token";
+pub const AUDIENCE_FIELD: &str = "audience";
+/// The longest audience accepted (a Cloud Run URL or an OAuth client id is far shorter).
+pub const MAX_AUDIENCE: usize = 1024;
+/// The longest a token handed to a sandbox may live (AI20: the host refuses more).
+pub const MAX_SANDBOX_LIFETIME: u64 = 3600;
+
 pub fn host_patterns() -> Vec<String> {
-    let mut v = vec![OAUTH_HOST.to_string(), GLOBAL_HOST.to_string()];
-    v.extend(LOCATIONS.iter().map(|l| format!("{l}-aiplatform.googleapis.com")));
-    v
+    HOST_SUFFIXES.iter().map(|s| format!("**.{s}")).collect()
 }
 
-fn vertex_host(host: &str) -> bool {
-    host == GLOBAL_HOST
-        || host
-            .strip_suffix("-aiplatform.googleapis.com")
-            .is_some_and(|l| LOCATIONS.contains(&l))
+/// Whether `host` is under one of the suffixes, with at least one label in front of it.
+fn allowed_host(host: &str) -> bool {
+    HOST_SUFFIXES.iter().any(|s| {
+        host.strip_suffix(s)
+            .is_some_and(|rest| rest.ends_with('.') && rest.len() > 1)
+    })
 }
 
 pub fn metadata_fields() -> Vec<Field> {
@@ -112,7 +78,7 @@ pub fn metadata() -> TypeMetadata {
     TypeMetadata {
         slug: SLUG.into(),
         name: "Google Cloud service account".into(),
-        description: "Authenticates requests to Vertex AI with a Google Cloud service account's key: Lid signs a short-lived assertion with it and keeps the access token it gets.".into(),
+        description: "Authenticates requests to Google Cloud with a service account's key: Lid signs a short-lived assertion with it and keeps the access token it gets, and can mint an ID token or a short-lived access token for the agent's sandbox. The key never enters a sandbox.".into(),
         fields: metadata_fields(),
         commands: vec![CommandDef { name: "connect".into(), label: "Connect".into(), applies_to: AppliesTo::New }],
         host_patterns: host_patterns(),
@@ -120,7 +86,34 @@ pub fn metadata() -> TypeMetadata {
         body_hash: false,
         delivery: Delivery::Proxy,
         on_response: false,
+        operations: operations(),
+        sandbox: Some(SandboxKind::Google),
     }
+}
+
+/// The operations (#117 contract §4.3), both handed to sandbox code.
+pub fn operations() -> Vec<OperationSpec> {
+    vec![
+        OperationSpec {
+            name: ID_TOKEN.into(),
+            fields: vec![Field {
+                name: AUDIENCE_FIELD.into(),
+                label: "Audience".into(),
+                kind: FieldKind::String,
+                required: true,
+                max_length: MAX_AUDIENCE as u32,
+                pattern: None,
+                options: vec![],
+                shown_when: None,
+            }],
+            sandbox: true,
+        },
+        OperationSpec {
+            name: ACCESS_TOKEN.into(),
+            fields: vec![],
+            sandbox: true,
+        },
+    ]
 }
 
 /// The key file among the values: exactly `key_json`, once, and nothing else.
@@ -248,12 +241,12 @@ fn https_host(url: &str) -> Option<String> {
     ok.then(|| host.to_ascii_lowercase())
 }
 
-/// Authentication for a Vertex request: `authorization: Bearer <token>`. Only Vertex's hosts
-/// (the token endpoint is not one: nothing Lid calls needs a token there). The key is not read.
+/// Authentication for a request to Google: `authorization: Bearer <token>`, on `**.googleapis.com`
+/// and `**.gke.goog`. The key is not read.
 pub fn apply(h: &impl Host, req: &Request, current: &Stored) -> Result<Vec<(String, String)>, String> {
-    let host = https_host(&req.url).ok_or("this credential authenticates https requests to Vertex AI only")?;
-    if !vertex_host(&host) {
-        return Err("this credential authenticates requests to Vertex AI only".into());
+    let host = https_host(&req.url).ok_or("this credential authenticates https requests to Google only")?;
+    if !allowed_host(&host) {
+        return Err("this credential authenticates requests to Google's APIs only".into());
     }
     let st = State::decode(&current.state).map_err(String::from)?;
     let (Some(token), Some(expires_at)) = (st.access_token, st.expires_at) else {
@@ -263,6 +256,85 @@ pub fn apply(h: &impl Host, req: &Request, current: &Stored) -> Result<Vec<(Stri
         return Err("the credential's access token has expired".into());
     }
     Ok(vec![("authorization".to_string(), format!("Bearer {token}"))])
+}
+
+/// A named action with the real key (#117 contract §1.3). Every result is for sandbox code, so
+/// every one carries an `expires-at` at most an hour ahead (the host checks, AI20).
+pub fn operation<H: Host>(
+    h: &mut H,
+    current: &Stored,
+    name: &str,
+    input: &[(String, String)],
+) -> Result<OpResult, StepError> {
+    const INVALID: &str = "the stored credential is invalid; connect it again";
+    let invalid = || StepError {
+        kind: ErrorKind::Refused,
+        message: INVALID.into(),
+    };
+    let bad_input = |m: &str| StepError {
+        kind: ErrorKind::Refused,
+        message: m.into(),
+    };
+    let fail = |f: Fail| StepError {
+        kind: match &f {
+            Fail::Auth(_) | Fail::Refused(_) => ErrorKind::Refused,
+            Fail::Other(_) => ErrorKind::Provider,
+        },
+        message: f.message(),
+    };
+    // The input is checked before the key is touched.
+    let audience = match name {
+        ID_TOKEN => {
+            let mut audience = None;
+            for (k, v) in input {
+                if k != AUDIENCE_FIELD {
+                    return Err(bad_input("id-token takes only audience"));
+                }
+                if audience.replace(v.as_str()).is_some() {
+                    return Err(bad_input("audience is given twice"));
+                }
+            }
+            let a = audience.ok_or_else(|| bad_input("audience is required"))?;
+            if a.is_empty() || a.len() > MAX_AUDIENCE || !a.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(bad_input("audience must be 1 to 1024 printable characters, no spaces"));
+            }
+            Some(a)
+        }
+        ACCESS_TOKEN => {
+            if !input.is_empty() {
+                return Err(bad_input("access-token takes no input"));
+            }
+            None
+        }
+        _ => return Err(bad_input("unknown operation")),
+    };
+    let key_json = current
+        .secrets
+        .iter()
+        .find(|(k, _)| k == KEY_FIELD)
+        .map(|(_, v)| v)
+        .ok_or_else(invalid)?;
+    let acct = key::parse(key_json).map_err(|_| invalid())?;
+    let now = h.now();
+    // A fresh exchange each time: the stored token may predate the current scopes, and what a
+    // sandbox gets should live as long as Google makes it.
+    match audience {
+        Some(a) => {
+            let (token, exp) = token::id_token(h, &acct, key_json, a).map_err(fail)?;
+            Ok(OpResult {
+                values: vec![("id_token".into(), token)],
+                expires_at: Some(exp.min(now + MAX_SANDBOX_LIFETIME)),
+            })
+        }
+        None => {
+            let (st, exp) = token::exchange(h, &acct, key_json).map_err(fail)?;
+            let token = st.access_token.ok_or_else(invalid)?;
+            Ok(OpResult {
+                values: vec![("token".into(), token)],
+                expires_at: Some(exp.min(now + MAX_SANDBOX_LIFETIME)),
+            })
+        }
+    }
 }
 
 pub fn on_response(_meta: &ResponseMeta) -> OnResponseResult {
@@ -327,6 +399,9 @@ mod component {
         }
         fn apply(req: Request, current: Stored) -> Result<Vec<(String, String)>, String> {
             super::apply(&Wasm, &req, &current)
+        }
+        fn operation(current: Stored, name: String, input: Vec<(String, String)>) -> Result<OpResult, StepError> {
+            super::operation(&mut Wasm, &current, &name, &input)
         }
         fn on_response(meta: ResponseMeta) -> OnResponseResult {
             super::on_response(&meta)

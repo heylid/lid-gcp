@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use gcp_service_account::util::{base64, base64url};
 use lid_gcp_harness::{
-    ErrorKind, Harness, HttpReq, HttpResp, Net, OnResponseResult, Refreshed, Request, ResponseMeta, Step, Stored,
-    Trace, gcp_component, user_message,
+    ErrorKind, Harness, HttpReq, HttpResp, Net, OnResponseResult, PayloadHash, Refreshed, Request, ResponseMeta,
+    SandboxKind, Step, Stored, Trace, gcp_component, user_message,
 };
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use serde_json::{Value, json};
@@ -20,6 +20,8 @@ const KEY_ID: &str = "0123456789abcdef0123456789abcdef01234567";
 const PROJECT: &str = "lid-test-project";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const ACCESS_TOKEN: &str = "ya29.c.b0AXv0zTMOCKACCESSTOKENxyz-_.~";
+/// `cloud-platform` and `userinfo.email` (#117 contract §4.3), space separated.
+const SCOPES: &str = "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email";
 const VERTEX: &str = "https://us-east5-aiplatform.googleapis.com/v1/projects/p/locations/us-east5/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse";
 
 fn pem(size: u32) -> &'static str {
@@ -133,6 +135,11 @@ fn assertion_of(req: &HttpReq) -> String {
 
 /// Verifies an assertion with `ring` and returns (header, claims).
 fn verify(jwt: &str, size: u32, signed_at: u64) -> (Value, Value) {
+    verify_with(jwt, size, signed_at, json!({"scope": SCOPES}))
+}
+
+/// The same, for an assertion whose claims are the standard ones plus `extra`.
+fn verify_with(jwt: &str, size: u32, signed_at: u64, extra: Value) -> (Value, Value) {
     let p: Vec<&str> = jwt.split('.').collect();
     assert_eq!(p.len(), 3);
     let msg = format!("{}.{}", p[0], p[1]);
@@ -152,17 +159,17 @@ fn verify(jwt: &str, size: u32, signed_at: u64) -> (Value, Value) {
     let header: Value = serde_json::from_slice(&b64url_decode(p[0])).unwrap();
     let claims: Value = serde_json::from_slice(&b64url_decode(p[1])).unwrap();
     assert_eq!(header, json!({"alg": "RS256", "typ": "JWT", "kid": KEY_ID}));
-    assert_eq!(
-        claims,
-        json!({
-            "iss": EMAIL,
-            "sub": EMAIL,
-            "aud": TOKEN_URL,
-            "scope": "https://www.googleapis.com/auth/cloud-platform",
-            "iat": signed_at,
-            "exp": signed_at + 3600
-        })
-    );
+    let mut want = json!({
+        "iss": EMAIL,
+        "sub": EMAIL,
+        "aud": TOKEN_URL,
+        "iat": signed_at,
+        "exp": signed_at + 3600
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        want[k] = v.clone();
+    }
+    assert_eq!(claims, want);
     (header, claims)
 }
 
@@ -269,24 +276,24 @@ fn metadata_is_the_contracts() {
     assert!(matches!(f.kind, lid_gcp_harness::FieldKind::Secret));
     assert!(f.required);
     assert_eq!(f.max_length, 8192);
-    // Exact hosts, no `*` (amendment 4.2): the token endpoint, Vertex's global host and one per
-    // listed location.
-    assert!(m.host_patterns.iter().all(|p| !p.contains('*')));
-    assert_eq!(m.host_patterns[0], "oauth2.googleapis.com");
-    assert_eq!(m.host_patterns[1], "aiplatform.googleapis.com");
-    for h in [
-        "us-central1-aiplatform.googleapis.com",
-        "us-east5-aiplatform.googleapis.com",
-        "europe-west4-aiplatform.googleapis.com",
-        "asia-northeast1-aiplatform.googleapis.com",
-    ] {
-        assert!(m.host_patterns.iter().any(|p| p == h), "{h}");
-    }
-    assert_eq!(m.host_patterns.len(), 2 + gcp_service_account::LOCATIONS.len());
-    let mut seen = m.host_patterns.clone();
-    seen.sort();
-    seen.dedup();
-    assert_eq!(seen.len(), m.host_patterns.len(), "a host listed twice");
+    // All of Google's APIs and GKE's DNS endpoints (#117 contract §4.3).
+    assert_eq!(m.host_patterns, vec!["**.googleapis.com", "**.gke.goog"]);
+    assert!(matches!(m.sandbox, Some(SandboxKind::Google)));
+    let ops: Vec<(&str, bool, Vec<&str>)> = m
+        .operations
+        .iter()
+        .map(|o| {
+            (
+                o.name.as_str(),
+                o.sandbox,
+                o.fields.iter().map(|f| f.name.as_str()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ops,
+        vec![("id-token", true, vec!["audience"]), ("access-token", true, vec![])]
+    );
 }
 
 #[test]
@@ -300,7 +307,7 @@ fn the_component_imports_only_the_host_interface() {
         .collect();
     assert_eq!(
         imports,
-        ["lid:credential-type/host@0.1.0", "lid:credential-type/types@0.1.0"]
+        ["lid:credential-type/host@0.3.0", "lid:credential-type/types@0.3.0"]
     );
     let n = harness().needs();
     assert!(n.instances <= 8 && n.memories == 1, "{n:?}");
@@ -1040,7 +1047,9 @@ fn req(url: &str) -> Request {
     Request {
         method: "POST".into(),
         url: url.into(),
-        body_sha256: None,
+        headers: vec![("host".into(), "example.googleapis.com".into())],
+        scope: None,
+        payload: PayloadHash::Literal("UNSIGNED-PAYLOAD".into()),
     }
 }
 
@@ -1069,12 +1078,37 @@ fn apply_sets_a_bearer_token_for_vertex_hosts() {
 }
 
 #[test]
-fn apply_refuses_everything_else() {
+fn apply_sets_a_bearer_token_for_any_google_api_and_gke_host() {
     let stored = connected();
     for url in [
         "https://oauth2.googleapis.com/token",
-        "https://storage.googleapis.com/b/o",
+        "https://storage.googleapis.com/storage/v1/b",
         "https://www.googleapis.com/",
+        "https://container.googleapis.com/v1/projects/p/locations/l/clusters",
+        "https://x.y.googleapis.com/",
+        "https://nowhere1-aiplatform.googleapis.com/",
+        "https://gke-abc123-def.us-central1.gke.goog/api/v1/namespaces",
+        "https://a.gke.goog:443/",
+    ] {
+        let h = apply(url, &stored, NOW + 10).unwrap_or_else(|e| panic!("{url}: {e}"));
+        assert_eq!(
+            h,
+            vec![("authorization".to_string(), format!("Bearer {ACCESS_TOKEN}"))],
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn apply_refuses_everything_else() {
+    let stored = connected();
+    for url in [
+        "https://googleapis.com/",
+        "https://gke.goog/",
+        "https://evil-googleapis.com/",
+        "https://notgke.goog/",
+        "https://googleapis.com.evil.example/",
+        "https://gke.goog.evil.example/",
         "https://evil.example/",
         "https://us-east5-aiplatform.googleapis.com.evil.example/",
         "https://evil.example/us-east5-aiplatform.googleapis.com",
@@ -1084,8 +1118,6 @@ fn apply_refuses_everything_else() {
         "https://us-east5-aiplatform.googleapis.com:443:443/",
         "http://us-east5-aiplatform.googleapis.com/",
         "https://us-east5-aiplatform.googleapis.com./",
-        "https://nowhere1-aiplatform.googleapis.com/",
-        "https://x.us-east5-aiplatform.googleapis.com/",
         "https://[::1]/",
         "https://169.254.169.254/",
         "us-east5-aiplatform.googleapis.com",
@@ -1139,4 +1171,212 @@ fn the_component_has_no_network_in_apply() {
     // `apply` runs with no network: nothing it does can reach out.
     let (_, trace) = harness().apply(NOW + 10, &req(VERTEX), &connected()).unwrap();
     assert!(trace.requests.is_empty());
+}
+
+// ---- operations (#117 contract §1.3, §4.3) ----
+
+const ID_JWT_EXP: u64 = NOW + 3000;
+
+/// An ID token as Google issues one: a JWT whose `exp` the type reads (the signature is not checked).
+fn id_jwt(exp: Value) -> String {
+    let header = base64url(br#"{"alg":"RS256","typ":"JWT"}"#);
+    let claims = base64url(json!({"aud": "https://svc", "exp": exp}).to_string().as_bytes());
+    format!("{header}.{claims}.c2lnbmF0dXJl")
+}
+
+fn id_answer(jwt: &str) -> String {
+    json!({"id_token": jwt}).to_string()
+}
+
+fn audience(a: &str) -> Vec<(String, String)> {
+    vec![("audience".into(), a.into())]
+}
+
+fn op(
+    net: Net,
+    stored: &Stored,
+    name: &str,
+    input: &[(String, String)],
+) -> Result<Result<lid_gcp_harness::OpResult, lid_gcp_harness::StepError>, String> {
+    harness()
+        .operation(net, NOW + 100, stored, name, input)
+        .map(|(r, _)| r)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[test]
+fn id_token_posts_the_target_audience_grant_and_returns_the_token() {
+    let jwt = id_jwt(json!(ID_JWT_EXP));
+    let a = id_answer(&jwt);
+    let (net, seen) = endpoint(move || ok(&a));
+    let r = op(net, &connected(), "id-token", &audience("https://svc-abc.a.run.app"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(r.values, vec![("id_token".to_string(), jwt)]);
+    assert_eq!(r.expires_at, Some(ID_JWT_EXP));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    // Signed with the key, `target_audience` and no `scope`.
+    let (_, claims) = verify_with(
+        &seen[0],
+        2048,
+        NOW + 100,
+        json!({"target_audience": "https://svc-abc.a.run.app"}),
+    );
+    assert!(claims.get("scope").is_none());
+}
+
+#[test]
+fn id_token_lifetime_is_capped_at_an_hour() {
+    let a = id_answer(&id_jwt(json!(NOW + 100 + 86_400)));
+    let (net, _) = endpoint(move || ok(&a));
+    let r = op(net, &connected(), "id-token", &audience("x")).unwrap().unwrap();
+    assert_eq!(r.expires_at, Some(NOW + 100 + 3600));
+}
+
+#[test]
+fn id_token_answers_that_are_not_usable_are_provider_errors() {
+    let long_exp = id_jwt(json!("soon"));
+    let past = id_jwt(json!(NOW));
+    for (label, body) in [
+        ("no id_token", json!({"access_token": ACCESS_TOKEN}).to_string()),
+        ("not a jwt", id_answer("nodots")),
+        ("bad base64", id_answer("a.!!!.c")),
+        ("exp not a number", id_answer(&long_exp)),
+        ("expired", id_answer(&past)),
+        ("blank", id_answer("")),
+        ("spaces", id_answer("a b.c.d")),
+        ("not json", "<html>".to_string()),
+    ] {
+        let (net, _) = endpoint(move || ok(&body));
+        let e = op(net, &connected(), "id-token", &audience("x")).unwrap().unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Provider, "{label}");
+    }
+}
+
+#[test]
+fn operation_failures_follow_whose_fault_it_is() {
+    for (code, body, kind) in [
+        (
+            400,
+            r#"{"error":"invalid_grant","error_description":"Invalid JWT Signature."}"#,
+            ErrorKind::Refused,
+        ),
+        (400, r#"{"error":"invalid_target_audience"}"#, ErrorKind::Refused),
+        (503, r#"{"error":"backend_error"}"#, ErrorKind::Provider),
+        (429, r#"{"error":"rate_limit"}"#, ErrorKind::Provider),
+    ] {
+        let (net, _) = endpoint(move || status(code, body));
+        let e = op(net, &connected(), "id-token", &audience("x")).unwrap().unwrap_err();
+        assert_eq!(e.kind, kind, "{code}");
+        Secrets::of(2048, &[]).assert_clean(&e.message);
+        let (net, _) = endpoint(move || status(code, body));
+        let e = op(net, &connected(), "access-token", &[]).unwrap().unwrap_err();
+        assert_eq!(e.kind, kind, "{code}");
+    }
+    let (net, _) = endpoint(|| Err("timeout".into()));
+    let e = op(net, &connected(), "access-token", &[]).unwrap().unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Provider);
+}
+
+#[test]
+fn access_token_returns_a_fresh_token_capped_at_an_hour() {
+    let (net, seen) = endpoint(|| ok(&token_ok()));
+    let r = op(net, &connected(), "access-token", &[]).unwrap().unwrap();
+    assert_eq!(r.values, vec![("token".to_string(), ACCESS_TOKEN.to_string())]);
+    // `expires_in` 3599 from the call's clock.
+    assert_eq!(r.expires_at, Some(NOW + 100 + 3599));
+    let seen = seen.lock().unwrap();
+    verify(&seen[0], 2048, NOW + 100);
+
+    // Google never gives more than an hour, and the type would cap it anyway.
+    let (net, _) = endpoint(|| {
+        ok(&json!({"access_token": ACCESS_TOKEN, "expires_in": 86400, "token_type": "Bearer"}).to_string())
+    });
+    let r = op(net, &connected(), "access-token", &[]).unwrap().unwrap();
+    assert_eq!(r.expires_at, Some(NOW + 100 + 3600));
+}
+
+#[test]
+fn operations_check_their_input_before_touching_the_network() {
+    let s = connected();
+    let bad: Vec<(&str, Vec<(String, String)>)> = vec![
+        ("id-token", vec![]),
+        ("id-token", audience("")),
+        ("id-token", audience("a b")),
+        ("id-token", audience("a\nb")),
+        ("id-token", audience(&"a".repeat(1025))),
+        (
+            "id-token",
+            vec![("audience".into(), "a".into()), ("audience".into(), "b".into())],
+        ),
+        (
+            "id-token",
+            vec![("audience".into(), "a".into()), ("scope".into(), "b".into())],
+        ),
+        ("id-token", vec![("scope".into(), "a".into())]),
+        ("access-token", audience("a")),
+        ("nope", vec![]),
+        ("", vec![]),
+    ];
+    for (name, input) in bad {
+        let e = op(no_net(), &s, name, &input);
+        // An unknown name is the host's `unknown_operation`; the rest is the type's refusal.
+        match e {
+            Ok(r) => assert_eq!(r.unwrap_err().kind, ErrorKind::Refused, "{name} {input:?}"),
+            Err(m) => assert!(m.contains("unknown_operation"), "{m}"),
+        }
+    }
+    // The longest audience is accepted.
+    let a = id_answer(&id_jwt(json!(ID_JWT_EXP)));
+    let (net, _) = endpoint(move || ok(&a));
+    assert!(op(net, &s, "id-token", &audience(&"a".repeat(1024))).unwrap().is_ok());
+}
+
+#[test]
+fn an_audience_with_quotes_stays_inside_its_claim() {
+    let a = id_answer(&id_jwt(json!(ID_JWT_EXP)));
+    let (net, seen) = endpoint(move || ok(&a));
+    let aud = r#"x","scope":"evil"#;
+    op(net, &connected(), "id-token", &audience(aud)).unwrap().unwrap();
+    let seen = seen.lock().unwrap();
+    let (_, claims) = verify_with(&seen[0], 2048, NOW + 100, json!({"target_audience": aud}));
+    assert!(claims.get("scope").is_none());
+}
+
+#[test]
+fn operations_refuse_a_stored_credential_that_does_not_check() {
+    let mut none = connected();
+    none.secrets.clear();
+    let mut bad = connected();
+    bad.secrets = vec![("key_json".into(), "{}".into())];
+    for s in [none, bad] {
+        for (name, input) in [("id-token", audience("x")), ("access-token", vec![])] {
+            let e = op(no_net(), &s, name, &input).unwrap().unwrap_err();
+            assert_eq!(e.kind, ErrorKind::Refused);
+        }
+    }
+}
+
+#[test]
+fn operation_logs_and_errors_hold_no_secrets() {
+    let a = id_answer(&id_jwt(json!(ID_JWT_EXP)));
+    let (net, seen) = endpoint(move || ok(&a));
+    let (_, trace) = harness()
+        .operation(net, NOW + 100, &connected(), "id-token", &audience("x"))
+        .unwrap();
+    let seen = seen.lock().unwrap().clone();
+    Secrets::of(2048, &seen).assert_trace_clean(&trace);
+    // The ID token itself is not in a log either.
+    for l in &trace.logs {
+        assert!(!l.contains("c2lnbmF0dXJl"));
+    }
+}
+
+#[test]
+fn sandbox_operation_results_carry_a_lifetime_the_host_accepts() {
+    // The harness mirrors AI20: the type's results all carry `expires_at` within the hour.
+    let (net, _) = endpoint(|| ok(&token_ok()));
+    let r = harness().operation(net, NOW + 100, &connected(), "access-token", &[]);
+    assert!(r.is_ok(), "{r:?}");
 }

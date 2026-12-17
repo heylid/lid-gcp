@@ -21,7 +21,9 @@ use crate::util::base64url;
 pub const MAX_KEY_JSON: usize = 8192;
 /// The only token endpoint the type ever posts to, and the JWT's `aud`.
 pub const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-pub const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
+/// The access token's scopes, space separated: `cloud-platform`, and `userinfo.email` because
+/// GKE's auth plugin asks for both (#117 contract §4.3).
+pub const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email";
 /// A JWT's lifetime in seconds (Google's maximum).
 pub const JWT_LIFETIME: u64 = 3600;
 pub const MIN_BITS: usize = 2048;
@@ -191,12 +193,22 @@ struct Header<'a> {
     kid: &'a str,
 }
 
+/// What the assertion asks Google for: an access token with scopes, or an ID token for an audience.
+#[derive(Clone, Copy)]
+pub enum Ask<'a> {
+    AccessToken,
+    IdToken { audience: &'a str },
+}
+
 #[derive(Serialize)]
 struct Claims<'a> {
     iss: &'a str,
     sub: &'a str,
     aud: &'static str,
-    scope: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_audience: Option<&'a str>,
     iat: u64,
     exp: u64,
 }
@@ -204,6 +216,12 @@ struct Claims<'a> {
 impl ServiceAccount {
     /// The signed assertion (`header.claims.signature`, base64url) valid from `now` for an hour.
     pub fn assertion(&self, now: u64) -> Result<String, KeyError> {
+        self.assertion_for(now, Ask::AccessToken)
+    }
+
+    /// The same, asking for what `ask` says: a `scope` claim for an access token, a
+    /// `target_audience` claim for an ID token (never both).
+    pub fn assertion_for(&self, now: u64, ask: Ask<'_>) -> Result<String, KeyError> {
         const FAILED: KeyError = "the assertion could not be signed";
         let header = serde_json::to_vec(&Header {
             alg: "RS256",
@@ -215,7 +233,11 @@ impl ServiceAccount {
             iss: &self.client_email,
             sub: &self.client_email,
             aud: TOKEN_URL,
-            scope: SCOPE,
+            scope: matches!(ask, Ask::AccessToken).then_some(SCOPE),
+            target_audience: match ask {
+                Ask::IdToken { audience } => Some(audience),
+                Ask::AccessToken => None,
+            },
             iat: now,
             exp: now + JWT_LIFETIME,
         })
