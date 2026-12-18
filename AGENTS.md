@@ -24,6 +24,10 @@ threat model, §2 WIT, §4 extensions, §6 `gcp-service-account`, amendments 1 t
   CLI server (`transport: http`, `credential: gcp`, a `probe`): no sandbox process; the forward in
   lid-credentials authenticates it with this type's `apply` (so the type's hosts must keep
   `**.googleapis.com`). Its instructions carry the residual-risk paragraph (heylid/lid-system-docs#117, AI35).
+- `setup.md`: the setup guide (`setup:` in `lid-extension.yaml`; at most 16 KiB, no templates, a
+  `## Failures` section). Keep it true to the key checks in `docs/gcp-service-account.md` and to
+  what the sandbox refuses; `scripts/validate-manifests.py` checks its shape and
+  `scripts/test-setup-guide.sh` tests that.
 - `wit/0.3.0/`: vendored from lid-credentials; never edit here (see `wit/README.md`). The type is
   built against 0.3.0 only.
 - `harness/`: wasmtime with typehost's linker and limits, a fake network (`src/lib.rs`), and the

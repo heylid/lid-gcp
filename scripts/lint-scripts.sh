@@ -12,5 +12,5 @@ for f in scripts/gcloud-setup.sh files/lid-gcloud-profile.sh; do
   sed -E "s/\{\{[^}]*\}\}/'x'/g" "$f" > "$out"
   shellcheck --shell=bash "$out" || status=1
 done
-shellcheck scripts/lint-scripts.sh scripts/test-gcloud-setup.sh || status=1
+shellcheck scripts/lint-scripts.sh scripts/test-gcloud-setup.sh scripts/test-setup-guide.sh || status=1
 exit "$status"

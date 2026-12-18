@@ -50,10 +50,24 @@ and, when the `project` parameter is set, `CLOUDSDK_CORE_PROJECT`: **only login 
 Everything else works without them (gcloud's config, and the same placeholder key at the ADC
 path). The boot script also points gcloud at the system CA bundle, which holds Lid's egress CA.
 
+## The setup guide
+
+`setup.md` is the extension's setup guide, named by `setup: setup.md` in `lid-extension.yaml`. Lid
+serves it to the person connecting Google Cloud and to Lid's setup agent, which reads it before telling
+the user what to create. It covers where to create the credential, the exact permissions and
+why, what to enter for each setting, and a Failures table that maps an error to its fix. It covers creating the service account and key, organization policies that block key
+creation, and keeps the roles for models (Vertex AI) apart from those for the sandbox (the
+`gcloud` integration).
+It is Markdown, at most 16 KiB, with no templates (`{{ ... }}`), and it must keep a `## Failures`
+section. Every step is checked against the provider's current documentation, which the guide
+links; the provider's wording may change, so update the guide when it does.
+`scripts/test-setup-guide.sh` tests these checks, and the validator runs them.
+
 ## How it is laid out
 
 ```
-lid-extension.yaml                     the extension: name, title, its integration and credential types
+lid-extension.yaml                     the extension: name, title, its setup guide, its integration and credential types
+setup.md                               the setup guide (served to people and to Lid's setup agent)
 integrations/gcloud.yaml               the `gcloud` integration (files/, scripts/ hold what it writes and runs)
 schemas/                               the manifest JSON Schemas, vendored from lid-profiles (see schemas/README.md)
 credential-types/gcp-service-account/  the type: a Rust crate compiled to a component

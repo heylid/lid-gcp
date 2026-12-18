@@ -5,6 +5,7 @@ description: >-
   Signs the agent in to Google Cloud with your service account's key: gcloud, the client
   libraries, Terraform and Vertex AI work in the sandbox, and the gcloud MCP server is available
   if you turn it on. The key stays in Lid; it never enters a sandbox.
+setup: setup.md
 integrations:
   - integrations/gcloud.yaml
 credential_types:
